@@ -1,0 +1,286 @@
+"""Local JSON API for the legal research workbench."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import platform as host_platform
+from pathlib import Path
+import sys
+import tempfile
+from urllib.parse import parse_qs, urlsplit
+
+try:
+    from .exporter import export_docx
+    from .model_provider import ModelProvider, ProviderNotConfigured
+    from .storage import Storage
+except ImportError:
+    from exporter import export_docx
+    from model_provider import ModelProvider, ProviderNotConfigured
+    from storage import Storage
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+VERSION = "0.2.0"
+
+
+class LocalServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True, *, db_path=None):
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+        self.provider = ModelProvider()
+        self.storage = Storage(db_path)
+
+    def server_close(self) -> None:
+        try:
+            self.storage.close()
+        finally:
+            super().server_close()
+
+
+def _research_answer(question: str, result: dict) -> str:
+    if result.get("status") != "matched":
+        return "未找到可靠本地命中。请补充资料、调整问题或确认外部法源权限后再查。"
+    lines = ["研究草稿（本机资料检索）", "", f"问题：{question}", "", "初步材料对照："]
+    for index, hit in enumerate(result.get("hits", [])[:8], 1):
+        lines.append(f"{index}. {hit['title']}（{hit['location']}）")
+        lines.append(f"   {hit['text']}")
+    lines.extend(["", "以上内容仅基于工作台已保存的原文段落。法律结论、版本和事实应由使用者逐段复核。"])
+    return "\n".join(lines)
+
+
+class ApiHandler(BaseHTTPRequestHandler):
+    server_version = "CrossPlatformWorkbench/0.2"
+
+    def log_message(self, *_args) -> None:
+        return
+
+    @property
+    def app(self) -> LocalServer:
+        return self.server  # type: ignore[return-value]
+
+    def _headers(self, length: int, content_type: str = "application/json") -> None:
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+
+    def _json(self, status: int, payload: dict) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self._headers(len(raw))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _binary(self, status: int, raw: bytes, content_type: str, filename: str) -> None:
+        self.send_response(status)
+        self._headers(len(raw), content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _body(self, limit: int = 40_000_000) -> dict:
+        size = int(self.headers.get("Content-Length", "0"))
+        if size < 0 or size > limit:
+            raise ValueError("request_too_large")
+        raw = self.rfile.read(size)
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+        if not isinstance(data, dict):
+            raise ValueError("json_object_required")
+        return data
+
+    def _error(self, error: Exception, status: int = 400) -> None:
+        self._json(status, {"ok": False, "error": str(error)})
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._headers(0)
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        parsed = urlsplit(self.path)
+        route = parsed.path
+        params = parse_qs(parsed.query)
+        try:
+            if route == "/api/health":
+                self._json(200, {"ok": True, "service": "backend", "version": VERSION,
+                                 "python": host_platform.python_version(), "platform": sys.platform,
+                                 "provider": self.app.provider.status(), "database": str(self.app.storage.path)})
+                return
+            if route == "/api/info":
+                self._json(200, {"ok": True, "service": "backend", "project": "cross-platform-workbench",
+                                 "law_read_only": True, "project_root": str(PROJECT_ROOT),
+                                 "provider": self.app.provider.status(), "api_version": VERSION,
+                                 "features": ["import", "search", "case_isolation", "research_tasks", "docx_export"]})
+                return
+            if route == "/api/cases":
+                self._json(200, {"ok": True, "cases": self.app.storage.list_cases()})
+                return
+            if route == "/api/documents":
+                self._json(200, {"ok": True, "documents": self.app.storage.list_documents(params.get("case_id", [None])[0])})
+                return
+            if route == "/api/search":
+                query = params.get("q", params.get("query", [""]))[0]
+                result = self.app.storage.search(query, case_id=params.get("case_id", [None])[0], limit=int(params.get("limit", [10])[0]))
+                self._json(200, {"ok": True, **result})
+                return
+            if route == "/api/tasks":
+                self._json(200, {"ok": True, "tasks": self.app.storage.list_tasks(params.get("q", [None])[0], params.get("case_id", [None])[0])})
+                return
+            if route == "/api/cards":
+                self._json(200, {"ok": True, "cards": self.app.storage.list_cards()})
+                return
+            if route.startswith("/api/tasks/"):
+                task_id = route.removeprefix("/api/tasks/")
+                selected_case = params.get("case_id", [None])[0]
+                if task_id.endswith("/export"):
+                    task_id = task_id[:-7].rstrip("/")
+                    task = self.app.storage.get_task(task_id, selected_case)
+                    if not task:
+                        self._json(404, {"ok": False, "error": "task_not_found"})
+                        return
+                    with tempfile.TemporaryDirectory(prefix="workbench-export-") as folder:
+                        path = Path(folder) / "research.docx"
+                        export_docx(task, path)
+                        self._binary(200, path.read_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", f"research-{task_id}.docx")
+                    return
+                task = self.app.storage.get_task(task_id, selected_case)
+                self._json(200 if task else 404, {"ok": True, "task": task} if task else {"ok": False, "error": "task_not_found"})
+                return
+            self._json(404, {"ok": False, "error": "not_found"})
+        except (ValueError, TypeError) as error:
+            self._error(error)
+
+    def do_POST(self) -> None:
+        route = urlsplit(self.path).path
+        try:
+            data = self._body()
+        except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            self._error(error)
+            return
+        try:
+            if route == "/api/echo":
+                self._json(200, {"ok": True, "data": data})
+                return
+            if route == "/api/chat":
+                messages = data.get("messages")
+                if not isinstance(messages, list) or not messages or len(messages) > 50:
+                    raise ValueError("messages_invalid")
+                normalized = []
+                for message in messages:
+                    if not isinstance(message, dict):
+                        raise ValueError("message_invalid")
+                    role, content = message.get("role"), message.get("content")
+                    if role not in {"system", "user", "assistant"} or not isinstance(content, str) or not content.strip():
+                        raise ValueError("message_invalid")
+                    normalized.append({"role": role, "content": content[:100_000]})
+                answer = self.app.provider.chat(normalized, max_tokens=data.get("max_tokens", 1200))
+                self._json(200, {"ok": True, "answer": answer, "provider": self.app.provider.status()})
+                return
+            if route == "/api/cases":
+                self._json(201, {"ok": True, "case": self.app.storage.create_case(data.get("name", ""), data.get("id"))})
+                return
+            if route == "/api/import":
+                files = data.get("files")
+                if not isinstance(files, list) or not files:
+                    raise ValueError("files_required")
+                case_id, visibility = data.get("case_id"), data.get("visibility", "public")
+                items = []
+                for item in files:
+                    if not isinstance(item, dict):
+                        items.append({"status": "failed", "reason": "file_item_invalid"})
+                        continue
+                    try:
+                        items.append(self.app.storage.import_payload(item, case_id=case_id, visibility=visibility))
+                    except (ValueError, OSError) as error:
+                        items.append({"status": "failed", "filename": item.get("filename") or item.get("name"), "reason": str(error)})
+                counts = {key: sum(1 for item in items if item.get("status") == key) for key in ("imported", "versioned", "duplicate", "failed")}
+                self._json(200, {"ok": True, "counts": counts, "items": items})
+                return
+            if route == "/api/search":
+                query = data.get("q", data.get("query", ""))
+                if not isinstance(query, str) or not query.strip():
+                    raise ValueError("query_required")
+                self._json(200, {"ok": True, **self.app.storage.search(query, case_id=data.get("case_id"), limit=data.get("limit", 10))})
+                return
+            if route == "/api/research":
+                question = data.get("question")
+                if not isinstance(question, str) or not question.strip():
+                    raise ValueError("question_required")
+                external_allowed, external_confirmed = bool(data.get("external_allowed", False)), bool(data.get("external_confirmed", False))
+                if external_allowed and not external_confirmed:
+                    raise ValueError("开启外发前必须确认接收方、用途和材料范围")
+                task = self.app.storage.create_task(question.strip(), case_id=data.get("case_id"), external_allowed=external_allowed, external_confirmed=external_confirmed)
+                result = self.app.storage.search(question, case_id=data.get("case_id"), limit=10)
+                citations = [{"title": h["title"], "text": h["text"], "location": h["location"], "source": h.get("source"), "url": h.get("url"), "document_id": h["document_id"], "version_id": h["version_id"], "passage_id": h["passage_id"], "verification": "待核实：请回读保存的原文版本"} for h in result.get("hits", [])]
+                answer = _research_answer(question, result)
+                if external_allowed and external_confirmed:
+                    context = "\n".join(c["text"] for c in citations[:8])
+                    try:
+                        answer = self.app.provider.chat([{"role": "system", "content": "你是法律研究助手，只能基于提供的本地材料回答，明确标注待核实内容。"}, {"role": "user", "content": f"问题：{question}\n本地材料：\n{context}"}], max_tokens=1600)
+                    except ProviderNotConfigured as error:
+                        # Keep the task auditable. A provider outage is an
+                        # interrupted step, never a successful research result.
+                        self.app.storage.finish_task(task["id"], answer="", citations=citations,
+                                                     status="blocked", error=str(error))
+                        raise
+                finished = self.app.storage.finish_task(task["id"], answer=answer, citations=citations, status="completed")
+                self._json(200, {"ok": True, "task": finished, "search": result})
+                return
+            if route == "/api/cards":
+                name, content = data.get("name"), data.get("content")
+                if not isinstance(name, str) or not isinstance(content, str):
+                    raise ValueError("name 和 content 必填")
+                self._json(201, {"ok": True, "card": self.app.storage.create_card(name, content, data.get("source"))})
+                return
+            if route == "/api/provider":
+                base_url, model = data.get("base_url"), data.get("model")
+                if not isinstance(base_url, str) or not isinstance(model, str):
+                    raise ValueError("base_url 和 model 必填")
+                self.app.provider = ModelProvider(base_url=base_url, model=model, api_key=data.get("api_key"), name=data.get("name"))
+                self._json(200, {"ok": True, "provider": self.app.provider.status()})
+                return
+            if route == "/api/provider/test":
+                self._json(200, {"ok": True, "answer": self.app.provider.chat([{"role": "user", "content": "仅回复连接测试成功"}], max_tokens=32), "provider": self.app.provider.status()})
+                return
+            self._json(404, {"ok": False, "error": "not_found"})
+        except ProviderNotConfigured as error:
+            self._error(error, 503)
+        except (ValueError, TypeError, OSError) as error:
+            self._error(error)
+
+
+def serve(host: str, port: int, provider_base_url: str | None = None, provider_model: str | None = None) -> None:
+    if host not in {"127.0.0.1", "localhost"}:
+        raise ValueError("backend 只允许监听本机回环地址")
+    server = LocalServer((host, port), ApiHandler)
+    if provider_base_url or provider_model:
+        server.provider = ModelProvider(base_url=provider_base_url, model=provider_model)
+    print(f"BACKEND_READY http://{host}:{server.server_port}", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--provider-base-url")
+    parser.add_argument("--provider-model")
+    args = parser.parse_args(argv)
+    serve(args.host, args.port, args.provider_base_url, args.provider_model)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+

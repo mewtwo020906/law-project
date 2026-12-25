@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>法律研究工作台</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">LOCAL LEGAL RESEARCH WORKBENCH</p>
+        <h1>法律研究工作台</h1>
+        <p class="lead">资料留在本机，按案件隔离。导入原文后直接提问，结果可逐段回查并导出 Word。</p>
+      </div>
+      <div class="status card compact"><span id="statusDot" class="dot"></span><span id="status">连接中…</span><button id="refresh" class="ghost" type="button">刷新</button><small id="statusDetail"></small></div>
+    </header>
+
+    <section class="toolbar card">
+      <label>当前案件
+        <select id="caseSelect"><option value="">公开资料库</option></select>
+      </label>
+      <button id="newCase" type="button" class="secondary">新建案件</button>
+      <span id="scopeHint" class="muted">当前只检索公开资料</span>
+    </section>
+
+    <div class="grid">
+      <section class="card">
+        <div class="section-title"><div><h2>导入资料</h2><p>支持 PDF、Word、TXT、MD。重复内容会提示，更新内容保留历史版本。</p></div></div>
+        <form id="importForm">
+          <input id="files" type="file" multiple accept=".pdf,.docx,.txt,.md,.markdown">
+          <div class="form-row"><label>资料范围 <select id="visibility"><option value="public">公开资料</option><option value="private">当前案件私人资料</option></select></label><button type="submit">开始导入</button></div>
+        </form>
+        <div id="importResult" class="notice" hidden></div>
+        <div id="documents" class="document-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-title"><div><h2>原文检索</h2><p>输入自然语言，结果包含标题、来源、段落位置和保存的原文。</p></div></div>
+        <form id="searchForm" class="inline-form"><input id="searchInput" placeholder="例如：行政处理的事实依据和法律适用" required><button type="submit">检索</button></form>
+        <div id="searchResult" class="results"><p class="muted">尚未检索。</p></div>
+      </section>
+    </div>
+
+    <section class="card research-card">
+      <div class="section-title"><div><h2>研究任务</h2><p>从本案已保存资料开始，系统会记录任务状态和每条引用的回查位置。</p></div><label class="switch-label"><input id="externalAllowed" type="checkbox"> 允许外部模型</label></div>
+      <div id="externalNotice" class="warning" hidden>外发开启后，发送前必须确认接收方、用途和材料范围。默认关闭时只执行本机导入、检索和导出。</div>
+      <label class="confirm-label" id="confirmWrap" hidden><input id="externalConfirmed" type="checkbox"> 我已确认本次任务的接收方、用途和拟发送材料范围</label>
+      <form id="researchForm"><textarea id="question" rows="3" placeholder="例如：根据本案材料，分析某项行政处理的事实依据和法律适用，形成一版带出处的研究意见。" required></textarea><div class="form-row"><span class="muted">没有可靠命中时会明确提示，不会用近似材料代替。</span><button type="submit">开始研究</button></div></form>
+      <div id="researchResult" class="research-result" hidden></div>
+    </section>
+
+    <section class="card history-card"><div class="section-title"><div><h2>历史任务</h2><p>已完成结果保存在本机，重开网页后仍可查看。</p></div><button id="refreshHistory" type="button" class="ghost">刷新历史</button></div><div id="history"></div></section>
+
+    <details class="card settings"><summary>模型设置</summary><p class="muted">密钥只保存在当前进程内，不写入项目文件、日志或导出文档。</p><form id="providerForm" class="provider-form"><input id="providerName" placeholder="服务名称"><input id="providerUrl" placeholder="OpenAI 兼容 API 根地址，例如 https://…/v1"><input id="providerModel" placeholder="模型名"><input id="providerKey" type="password" autocomplete="off" placeholder="API 密钥"><div><button type="submit">保存并测试</button><span id="providerResult" class="muted"></span></div></form></details>
+    <footer>本工作台只生成供用户或律师复核的研究草稿，不自动作出法律决定或对外发送文件。</footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

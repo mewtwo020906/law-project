@@ -1,0 +1,111 @@
+"""Contract tests for the local SQLite repository."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+import sys
+import threading
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from storage import Storage  # noqa: E402
+
+
+class StorageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = Storage(Path(self.temp.name) / "workbench.sqlite")
+        self.public = self.store.create_case("公开资料")
+        self.private = self.store.create_case("甲案")
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.temp.cleanup()
+
+    def test_imports_text_with_locator_and_searches_case_scope(self) -> None:
+        imported = self.store.import_payload({
+            "filename": "解除.txt",
+            "content": "标题：合同解除通知\n类别：法条\n来源：测试来源\n正文：甲方可以在对方违约时解除合同。",
+        }, case_id=self.private["id"], visibility="private")
+        self.assertEqual(imported["status"], "imported")
+        docs = self.store.list_documents(self.private["id"])
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0]["title"], "合同解除通知")
+        hit = self.store.search("解除合同", case_id=self.private["id"])
+        self.assertEqual(hit["status"], "matched")
+        self.assertEqual(hit["hits"][0]["document_id"], imported["document_id"])
+        other = self.store.create_case("乙案")
+        self.store.import_payload({"filename": "other.txt", "content": "甲方可以解除合同。"}, case_id=other["id"], visibility="private")
+        self.assertEqual(len(self.store.search("解除合同", case_id=self.private["id"])["hits"]), 1)
+
+    def test_duplicate_source_is_idempotent_and_updates_create_versions(self) -> None:
+        item = {"filename": "same.txt", "content": "标题：同一来源\n来源：测试\n正文：第一版"}
+        first = self.store.import_payload(item, case_id=self.private["id"], visibility="private")
+        duplicate = self.store.import_payload(item, case_id=self.private["id"], visibility="private")
+        self.assertEqual(first["status"], "imported")
+        self.assertEqual(duplicate["status"], "duplicate")
+        updated = self.store.import_payload({"filename": "same.txt", "content": "标题：同一来源\n来源：测试\n正文：第二版"}, case_id=self.private["id"], visibility="private")
+        self.assertEqual(updated["status"], "versioned")
+        self.assertEqual(updated["document_id"], first["document_id"])
+
+    def test_document_list_shows_only_latest_public_version(self) -> None:
+        item = {"filename": "public.txt", "content": "标题：公开材料\n正文：第一版"}
+        first = self.store.import_payload(item, visibility="public")
+        self.store.import_payload({"filename": "public.txt", "content": "标题：公开材料\n正文：第二版"}, visibility="public")
+        documents = self.store.list_documents()
+        rows = [row for row in documents if row["id"] == first["document_id"]]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["version_no"], 2)
+
+    def test_task_progress_and_external_flags_round_trip(self) -> None:
+        task = self.store.create_task("分析合同解除条件", case_id=self.private["id"], external_allowed=True, external_confirmed=True)
+        self.assertTrue(task["external_allowed"])
+        self.assertTrue(task["external_confirmed"])
+        finished = self.store.finish_task(task["id"], answer="待核实", citations=[], error="缺少法源")
+        self.assertEqual(finished["status"], "completed")
+        self.assertEqual(finished["error"], "缺少法源")
+        self.assertTrue(all(step["status"] == "blocked" for step in finished["steps"]))
+        self.assertEqual(self.store.list_tasks("解除", self.private["id"])[0]["id"], task["id"])
+
+    def test_no_hit_is_explicit(self) -> None:
+        result = self.store.search("完全不存在的资料", case_id=self.private["id"])
+        self.assertEqual(result["status"], "no_hit")
+        self.assertEqual(result["hits"], [])
+
+    def test_private_tasks_are_scoped_to_the_selected_case(self) -> None:
+        task = self.store.create_task("甲案内部问题", case_id=self.private["id"])
+        self.assertIsNone(self.store.get_task(task["id"]))
+        self.assertIsNone(self.store.get_task(task["id"], "case_other"))
+        self.assertEqual(self.store.get_task(task["id"], self.private["id"])["id"], task["id"])
+        self.assertEqual(self.store.list_tasks(case_id=self.private["id"])[0]["id"], task["id"])
+
+    def test_writing_cards_are_stored_without_case_facts(self) -> None:
+        card = self.store.create_card("争点对照", "逐争点列出证据、原文和缺口。", "用户确认范文")
+        self.assertEqual(self.store.list_cards()[0]["id"], card["id"])
+
+    def test_concurrent_imports_are_serialised(self) -> None:
+        failures: list[Exception] = []
+
+        def worker(index: int) -> None:
+            try:
+                self.store.import_payload({"filename": f"{index}.txt", "content": f"标题：资料{index}\n正文：独立正文{index}"})
+            except Exception as exc:  # pragma: no cover - assertion below reports it
+                failures.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(index,)) for index in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=3)
+        self.assertEqual(failures, [])
+        self.assertEqual(len(self.store.list_documents()), 8)
+
+
+if __name__ == "__main__":
+    unittest.main()

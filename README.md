@@ -1,0 +1,85 @@
+# 法律研究工作台
+
+这是一个本机运行的前后端分离工作台。后端只监听 `127.0.0.1`，前端通过本地 JSON API 访问。法律代码目录保持只读，资料库默认保存在项目的 `data/workbench.sqlite3`，该目录已加入忽略规则。Word 导出有内置 OOXML 后备实现，PDF、DOCX 的正文提取优先使用环境中已安装的 `PyMuPDF`、`pypdf` 和 `python-docx`。
+
+## 启动
+
+Windows PowerShell：
+
+```powershell
+python platform/launch.py
+```
+
+macOS：
+
+```bash
+python3 platform/launch.py
+```
+
+检查前后端是否能启动：
+
+```powershell
+python platform/launch.py --check --no-browser
+```
+
+也可使用现有的 `platform/start_windows.cmd` 或 `platform/start_macos.command`。启动器会分别运行后端和静态前端，并在浏览器打开工作台。
+
+## 当前已实现
+
+- SQLite 资料库，公开资料与 `case_id` 私人资料隔离
+- PDF、DOCX、TXT、MD 导入，支持一批文件
+- 历史格式的标题、类别、来源、原链接、发布日期、施行日期元数据
+- 重复内容幂等处理，更新内容创建新版本，不静默覆盖旧版本
+- 自然语言本地检索，结果含标题、来源、类别、版本、段落或 PDF 页码定位、原链接和原文
+- 研究任务持久化，记录步骤、状态、引用和失败原因
+- 外发开关默认关闭。开启时必须由使用者确认材料范围，模型失败会将任务标为 blocked
+- 可编辑 Word 草稿导出，引用和待核实状态随结果写入
+- 重开网页后可查看历史任务
+- 不依赖外部模型也能导入、检索和导出
+- 本机命令行检索，复用网页同一 SQLite 资料库
+
+## API
+
+- `GET /api/health`
+- `GET /api/info`
+- `GET /api/cases`，`POST /api/cases`
+- `GET /api/documents?case_id=...`
+- `GET /api/search?q=...`，`POST /api/search`
+- `POST /api/import`，JSON 结构为 `{"files":[{"filename":"a.txt","content_base64":"..."}],"case_id":null,"visibility":"public"}`
+- `POST /api/research`，JSON 结构为 `{"question":"...","case_id":null,"external_allowed":false,"external_confirmed":false}`
+- `GET /api/tasks`，`GET /api/tasks/<id>`
+- `GET /api/cards`，`POST /api/cards` 用于保存用户确认后的通用写法卡
+- `GET /api/tasks/<id>/export`
+- `POST /api/provider`，`POST /api/provider/test`
+- `POST /api/chat` 保留基础 OpenAI 兼容聊天接口
+- `POST /api/echo` 用于链路检查
+
+## 本地命令行检索
+
+命令不调用外部模型，返回固定字段：
+
+```powershell
+python backend/cli.py --query "行政处理的事实依据" --db data/workbench.sqlite3
+python backend/cli.py --query "公司法" --case-id case_xxx
+```
+
+成功返回 `title`、`source`、`paragraph_text`、`location`、`original_url`。没有可靠命中时 `status` 为 `no_hit`，不会伪造段落。
+
+## 模型设置和保密
+
+模型设置页面使用 OpenAI 兼容的 `/chat/completions`。API 密钥只保存在当前后端进程的内存中，不写入源码、SQLite、日志或 Word。没有配置模型时，本机资料导入、检索、历史和导出仍然可用。外发关闭时，研究接口不会调用模型服务。
+
+## 测试
+
+在项目目录运行：
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、研究任务、外发失败状态、Word 导出以及启动器检查。
+
+## 当前边界
+
+这是按需求文档启动的第一条可验收开发闭环。全国人大历史法源、人民法院案例库授权接入、限定学者著作、写法卡界面、备份恢复和完整 S00-S09 自动编排仍需在后续迭代接入。当前外部模型调用会发送选中的本地命中片段，用户需要在开启外发前完成接收方、用途和材料范围确认，脱敏规则与更细的授权记录会在后续迭代补齐。当前研究结果是带原文引用的草稿，必须由用户或律师复核，不自动作出法律决定或对外发送。
+

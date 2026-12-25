@@ -1,0 +1,131 @@
+"""Start the separated backend and frontend for Windows or macOS."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BACKEND = ROOT / "backend" / "server.py"
+FRONTEND = ROOT / "frontend"
+
+
+def _python() -> str:
+    requested = os.environ.get("ZAXI_PYTHON", "").strip()
+    return requested or sys.executable
+
+
+def _child_flags() -> int:
+    if os.name != "nt":
+        return 0
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _start_backend(python: str, port: int, provider_base_url: str | None, provider_model: str | None) -> subprocess.Popen:
+    command = [python, "-B", "-u", str(BACKEND), "--host", "127.0.0.1", "--port", str(port)]
+    if provider_base_url:
+        command.extend(["--provider-base-url", provider_base_url])
+    if provider_model:
+        command.extend(["--provider-model", provider_model])
+    return subprocess.Popen(
+        command,
+        cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", creationflags=_child_flags(),
+    )
+
+
+def _start_frontend(python: str, port: int) -> subprocess.Popen:
+    return subprocess.Popen(
+        [python, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(FRONTEND)],
+        cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+        creationflags=_child_flags(),
+    )
+
+
+def _get(url: str, timeout: float = 0.5) -> dict:
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _wait(url: str, processes: list[subprocess.Popen], timeout: float = 10, *, json_response: bool = True) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for process in processes:
+            if process.poll() is not None:
+                output = process.stdout.read()[-1000:] if process.stdout else ""
+                raise RuntimeError(f"子进程提前退出，代码 {process.returncode}。{output}")
+        try:
+            with urllib.request.urlopen(url, timeout=.5) as response:
+                raw = response.read()
+            return json.loads(raw.decode("utf-8")) if json_response else {}
+        except (OSError, urllib.error.URLError, json.JSONDecodeError):
+            time.sleep(.1)
+    raise TimeoutError(f"等待服务超时：{url}")
+
+
+def _stop(processes: list[subprocess.Popen]) -> None:
+    for process in reversed(processes):
+        if process.poll() is None:
+            process.terminate()
+    for process in reversed(processes):
+        if process.poll() is None:
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend-port", type=int, default=8765)
+    parser.add_argument("--frontend-port", type=int, default=5173)
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--check", action="store_true", help="启动并检查两个服务，然后退出")
+    parser.add_argument("--provider-base-url", help="外部模型服务的 OpenAI 兼容 API 根地址")
+    parser.add_argument("--provider-model", help="外部模型服务中的模型名")
+    args = parser.parse_args(argv)
+    if not BACKEND.is_file() or not FRONTEND.is_dir():
+        print("外层项目不完整，需要 backend/server.py 和 frontend/。", file=sys.stderr)
+        return 2
+
+    backend_url = f"http://127.0.0.1:{args.backend_port}"
+    frontend_url = f"http://127.0.0.1:{args.frontend_port}/?backend={backend_url}"
+    processes: list[subprocess.Popen] = []
+    try:
+        python = _python()
+        processes.append(_start_backend(python, args.backend_port, args.provider_base_url, args.provider_model))
+        health = _wait(f"{backend_url}/api/health", processes)
+        processes.append(_start_frontend(python, args.frontend_port))
+        _wait(f"http://127.0.0.1:{args.frontend_port}/", processes, json_response=False)
+        print(json.dumps({"backend": health, "frontend": frontend_url}, ensure_ascii=False), flush=True)
+        if args.check:
+            return 0
+        if not args.no_browser:
+            webbrowser.open(frontend_url)
+        print("前后端已启动。按 Ctrl+C 关闭。", flush=True)
+        while True:
+            for process in processes:
+                if process.poll() is not None:
+                    raise RuntimeError(f"子进程已退出，代码 {process.returncode}")
+            time.sleep(.5)
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+        print(f"启动失败：{error}", file=sys.stderr)
+        return 1
+    finally:
+        _stop(processes)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
