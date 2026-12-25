@@ -658,7 +658,7 @@ class Storage:
     @_synchronised
     def export_backup(self, *, include_private: bool = False,
                       case_ids: list[str] | None = None) -> dict[str, Any]:
-        """Export portable data without model configuration or API keys."""
+        """Export portable data with provider templates and without API keys."""
         selected = {str(value) for value in (case_ids or []) if str(value).strip()}
 
         def allowed(visibility: str | None, case_id: str | None) -> bool:
@@ -704,11 +704,23 @@ class Storage:
                 "SELECT id,scholar,title,edition,version,source,filename,content_hash,imported_at FROM scholar_books ORDER BY scholar,title,edition,version").fetchall()]
             scholar_passages = [dict(row) for row in self.db.execute(
                 "SELECT id,book_id,page,ordinal,text,content_kind,verification FROM scholar_passages ORDER BY book_id,ordinal").fetchall()]
+        provider_configs = []
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_configs'").fetchone():
+            provider_configs = [{
+                "id": row["id"], "name": row["name"], "protocol": row["protocol"],
+                "base_url": row["base_url"], "model": row["model"],
+                "key_ref": row["key_ref"], "active": bool(row["active"]),
+                "api_key_required": True,
+            } for row in self.db.execute(
+                "SELECT id,name,protocol,base_url,model,key_ref,active FROM provider_configs "
+                "ORDER BY active DESC, updated_at DESC"
+            ).fetchall()]
         return {"type": "law-workbench-backup", "schema_version": 1, "created_at": now(),
                 "includes_private": bool(include_private), "case_ids": sorted(selected),
                 "cases": exported_cases, "documents": documents, "case_records": case_records,
                 "cards": cards, "law_versions": law_versions, "scholar_books": scholar_books,
-                "scholar_passages": scholar_passages, "tasks": tasks, "contains_secrets": False}
+                "scholar_passages": scholar_passages, "tasks": tasks,
+                "provider_configs": provider_configs, "contains_secrets": False}
 
     @_synchronised
     def restore_backup(self, payload: dict[str, Any], *, include_private: bool = False,

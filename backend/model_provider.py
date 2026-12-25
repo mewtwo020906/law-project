@@ -70,12 +70,35 @@ class ModelProvider:
         try:
             with request.urlopen(req, timeout=self.timeout) as response:
                 result = json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:
+            code = None
+            try:
+                error_payload = json.loads(exc.read().decode("utf-8"))
+                details = error_payload.get("error", {}) if isinstance(error_payload, dict) else {}
+                code = details.get("code") if isinstance(details, dict) else None
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                pass
+            if exc.code in {401, 403} or code in {"invalid_api_key", "authentication_error"}:
+                self.last_error = "外部模型服务密钥错误"
+            elif code in {"model_not_found", "model_not_available"}:
+                self.last_error = "外部模型服务模型不存在"
+            elif code in {"invalid_endpoint", "invalid_api_endpoint"}:
+                self.last_error = "外部模型服务地址错误"
+            elif exc.code == 404:
+                self.last_error = "外部模型服务地址错误或模型不存在"
+            elif exc.code == 429 or code in {"insufficient_quota", "rate_limit_exceeded"}:
+                self.last_error = "外部模型服务额度不足或请求过频"
+            elif exc.code >= 500:
+                self.last_error = "外部模型服务暂时不可用"
+            else:
+                self.last_error = f"外部模型服务请求被拒绝（HTTP {exc.code}）"
+            raise ProviderNotConfigured(self.last_error) from exc
         except (OSError, error.URLError, json.JSONDecodeError) as exc:
             reason = getattr(exc, "reason", None)
             if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError):
                 self.last_error = "外部模型服务请求超时"
             else:
-                self.last_error = "外部模型服务请求失败"
+                self.last_error = "外部模型服务网络连接失败"
             raise ProviderNotConfigured(self.last_error) from exc
         try:
             content = result["choices"][0]["message"].get("content")

@@ -74,6 +74,17 @@ class FakeModelHandler(SimpleHTTPRequestHandler):
         })
         if self.server.delay_seconds:
             time.sleep(self.server.delay_seconds)
+        if self.server.status_code != 200:
+            body = json.dumps({"error": {"code": self.server.error_code, "message": self.server.error_message}}, ensure_ascii=False).encode("utf-8")
+            self.send_response(self.server.status_code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionAbortedError):
+                return
+            return
         body = json.dumps({
             "choices": [{"message": {"content": self.server.response_text}}],
         }, ensure_ascii=False).encode("utf-8")
@@ -95,10 +106,15 @@ class FakeModelHandler(SimpleHTTPRequestHandler):
 class FakeModelServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
-    def __init__(self, server_address, handler_class, *, response_text: str, delay_seconds: float = 0.0):
+    def __init__(self, server_address, handler_class, *, response_text: str, delay_seconds: float = 0.0,
+                 status_code: int = 200, error_code: str = "provider_error",
+                 error_message: str = "provider error"):
         super().__init__(server_address, handler_class)
         self.response_text = response_text
         self.delay_seconds = delay_seconds
+        self.status_code = status_code
+        self.error_code = error_code
+        self.error_message = error_message
         self.received: list[dict] = []
 
 
@@ -156,9 +172,13 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
     def backend_url(self) -> str:
         return f"http://127.0.0.1:{self.backend.server_port}"
 
-    def _start_model_server(self, response_text: str, *, delay_seconds: float = 0.0) -> FakeModelServer:
+    def _start_model_server(self, response_text: str, *, delay_seconds: float = 0.0,
+                            status_code: int = 200, error_code: str = "provider_error",
+                            error_message: str = "provider error") -> FakeModelServer:
         model_server = FakeModelServer(("127.0.0.1", 0), FakeModelHandler,
-                                       response_text=response_text, delay_seconds=delay_seconds)
+                                       response_text=response_text, delay_seconds=delay_seconds,
+                                       status_code=status_code, error_code=error_code,
+                                       error_message=error_message)
         model_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
         model_thread.start()
         self.model_servers.append((model_server, model_thread))
@@ -621,6 +641,35 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
             restore_backend.server_close()
             restore_thread.join(timeout=2)
 
+    def test_browser_provider_backup_template_excludes_api_key(self) -> None:
+        model_server = self._start_model_server("配置模板连接成功")
+        self.page.locator("details.settings summary").click()
+        self.page.locator("#providerName").fill("模板供应商")
+        self.page.locator("#providerUrl").fill(self._model_base_url(model_server))
+        self.page.locator("#providerModel").fill("template-model")
+        self.page.locator("#providerKey").fill("template-secret-key")
+        with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST"):
+            self.page.locator("#providerForm button[type='submit']").click()
+        expect(self.page.locator("#providerResult")).to_have_text("连接测试成功", timeout=8_000)
+
+        with self.page.expect_download(timeout=8_000) as download_info:
+            self.page.locator("#downloadBackup").click()
+        download_path = download_info.value.path()
+        self.assertIsNotNone(download_path)
+        backup = json.loads(Path(download_path).read_text(encoding="utf-8"))
+        self.assertFalse(backup["contains_secrets"])
+        self.assertIn("provider_configs", backup)
+        configs = [item for item in backup["provider_configs"] if item["name"] == "模板供应商"]
+        self.assertEqual(len(configs), 1)
+        config = configs[0]
+        self.assertEqual(config["model"], "template-model")
+        self.assertEqual(config["base_url"], self._model_base_url(model_server))
+        self.assertTrue(config["api_key_required"])
+        self.assertTrue(config["key_ref"].startswith("memory:"))
+        serialized = json.dumps(backup, ensure_ascii=False)
+        self.assertNotIn("template-secret-key", serialized)
+        self.assertNotIn("api_key", config)
+
     def test_browser_external_model_success_requires_confirmation_and_uses_manifest(self) -> None:
         model_server = self._start_model_server("外部模型成功答复：已基于确认材料形成研究意见。")
         self.page.locator("details.settings summary").click()
@@ -871,6 +920,99 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.assertEqual(model_server.received[0]["payload"]["model"], "browser-model")
         database_bytes = b"".join(path.read_bytes() for path in Path(self.temp.name).glob("browser.sqlite*"))
         self.assertNotIn("browser-secret-key".encode("utf-8"), database_bytes)
+
+    def test_browser_restart_requires_key_reentry_before_model_call(self) -> None:
+        model_server = self._start_model_server("重启后密钥恢复成功")
+        self.page.locator("details.settings summary").click()
+        self.page.locator("#providerName").fill("重启测试供应商")
+        self.page.locator("#providerUrl").fill(self._model_base_url(model_server))
+        self.page.locator("#providerModel").fill("restart-model")
+        self.page.locator("#providerKey").fill("restart-secret-key")
+        with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST"):
+            self.page.locator("#providerForm button[type='submit']").click()
+        expect(self.page.locator("#providerResult")).to_have_text("连接测试成功", timeout=8_000)
+        self.assertEqual(len(model_server.received), 1)
+
+        persisted_backend = LocalServer(
+            ("127.0.0.1", 0), ApiHandler,
+            db_path=Path(self.temp.name) / "browser.sqlite",
+        )
+        persisted_thread = threading.Thread(target=persisted_backend.serve_forever, daemon=True)
+        persisted_thread.start()
+        persisted_page = self.browser.new_page(viewport={"width": 1440, "height": 2200})
+        try:
+            persisted_url = f"http://127.0.0.1:{self.static.server_port}/index.html?backend={quote(f'http://127.0.0.1:{persisted_backend.server_port}', safe='')}"
+            persisted_page.goto(persisted_url, wait_until="networkidle")
+            expect(persisted_page.locator("#status")).to_have_text("后端已连接", timeout=8_000)
+            expect(persisted_page.locator("#statusDetail")).to_have_text("外部模型未配置", timeout=8_000)
+            persisted_page.locator("details.settings summary").click()
+            expect(persisted_page.locator("#providerSelect")).to_contain_text("重启测试供应商")
+            expect(persisted_page.locator("#providerModel")).to_have_value("restart-model")
+            expect(persisted_page.locator("#providerKey")).to_have_value("")
+
+            persisted_page.locator("#providerKey").fill("restart-secret-key")
+            with persisted_page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST"):
+                persisted_page.locator("#providerForm button[type='submit']").click()
+            expect(persisted_page.locator("#providerResult")).to_have_text("连接测试成功", timeout=8_000)
+            expect(persisted_page.locator("#statusDetail")).to_contain_text("模型：restart-model")
+            self.assertEqual(len(model_server.received), 2)
+
+            answer = persisted_page.evaluate(
+                """async backend => await (await fetch(backend + '/api/chat', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({messages: [{role: 'user', content: '重启后重新输入密钥'}]})
+                })).json()""",
+                f"http://127.0.0.1:{persisted_backend.server_port}",
+            )
+            self.assertEqual(answer["answer"], "重启后密钥恢复成功")
+            self.assertEqual(len(model_server.received), 3)
+            database_bytes = b"".join(path.read_bytes() for path in Path(self.temp.name).glob("browser.sqlite*"))
+            self.assertNotIn("restart-secret-key".encode("utf-8"), database_bytes)
+        finally:
+            persisted_page.close()
+            persisted_backend.shutdown()
+            persisted_backend.server_close()
+            persisted_thread.join(timeout=2)
+
+    def test_browser_provider_error_classification_is_visible(self) -> None:
+        cases = (
+            ("密钥错误", 401, "invalid_api_key", "外部模型服务密钥错误"),
+            ("模型不存在", 404, "model_not_found", "外部模型服务模型不存在"),
+            ("额度不足", 429, "insufficient_quota", "外部模型服务额度不足或请求过频"),
+            ("地址错误", 404, "invalid_endpoint", "外部模型服务地址错误"),
+        )
+        self.page.locator("details.settings summary").click()
+        for name, status_code, error_code, expected in cases:
+            model_server = self._start_model_server(
+                "不会作为模型回答展示", status_code=status_code,
+                error_code=error_code, error_message=f"模拟 {name}",
+            )
+            self.page.locator("#providerSelect").select_option(value="")
+            self.page.locator("#providerName").fill(f"错误分类{name}")
+            self.page.locator("#providerUrl").fill(self._model_base_url(model_server))
+            self.page.locator("#providerModel").fill("error-model")
+            self.page.locator("#providerKey").fill("error-classification-key")
+            with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST") as response_info:
+                self.page.locator("#providerForm button[type='submit']").click()
+            self.assertEqual(response_info.value.status, 503)
+            expect(self.page.locator("#providerResult")).to_contain_text(expected, timeout=8_000)
+            self.assertNotIn("不会作为模型回答展示", self.page.locator("#providerResult").inner_text())
+            self.assertEqual(len(model_server.received), 1)
+
+        network_server = self._start_model_server("不会作为模型回答展示")
+        network_url = self._model_base_url(network_server)
+        network_server.shutdown()
+        network_server.server_close()
+        self.page.locator("#providerSelect").select_option(value="")
+        self.page.locator("#providerName").fill("错误分类网络失败")
+        self.page.locator("#providerUrl").fill(network_url)
+        self.page.locator("#providerModel").fill("error-model")
+        self.page.locator("#providerKey").fill("error-classification-key")
+        with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST") as response_info:
+            self.page.locator("#providerForm button[type='submit']").click()
+        self.assertEqual(response_info.value.status, 503)
+        expect(self.page.locator("#providerResult")).to_contain_text("外部模型服务网络连接失败", timeout=8_000)
+        self.assertNotIn("不会作为模型回答展示", self.page.locator("#providerResult").inner_text())
 
     def test_browser_external_audit_log_records_metadata_without_prompt_or_body(self) -> None:
         model_server = self._start_model_server("审计测试成功答复")

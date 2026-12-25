@@ -247,7 +247,7 @@ async function downloadBackup() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const blob = await response.blob();
     const anchor = document.createElement('a'); anchor.href = URL.createObjectURL(blob); anchor.download = 'law-workbench-backup.json'; anchor.click(); URL.revokeObjectURL(anchor.href);
-    $('#backupResult').hidden = false; $('#backupResult').textContent = includePrivate ? '已下载包含当前案件的备份。' : '已下载公开资料和写法卡备份。';
+    $('#backupResult').hidden = false; $('#backupResult').textContent = includePrivate ? '已下载包含当前案件的备份。' : '已下载公开资料、写法卡和供应商配置模板备份。';
   } catch (error) { $('#backupResult').hidden = false; $('#backupResult').textContent = '备份失败：' + error.message; }
 }
 async function restoreBackup() {
