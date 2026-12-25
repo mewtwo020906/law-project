@@ -97,6 +97,29 @@ class WorkbenchApiTests(unittest.TestCase):
         status, _, payload = self.call("POST", "/api/research", {"question": "测试", "external_allowed": True})
         self.assertEqual(status, 400)
         self.assertIn("确认", payload["error"])
+        self.assertEqual(self.httpd.provider.last_messages, [])
+
+    def test_provider_api_key_is_not_returned_or_written_to_disk(self) -> None:
+        secret = "browser-secret-key-should-stay-memory-only"
+        status, _, payload = self.call("POST", "/api/provider", {
+            "name": "测试供应商", "base_url": "https://provider.example/v1",
+            "model": "test-model", "api_key": secret,
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["provider"]["configured"])
+        self.assertNotIn(secret, json.dumps(payload, ensure_ascii=False))
+        status, _, health = self.call("GET", "/api/health")
+        self.assertEqual(status, 200)
+        self.assertNotIn(secret, json.dumps(health, ensure_ascii=False))
+        for path in Path(self.temp.name).rglob("*"):
+            if path.is_file():
+                self.assertNotIn(secret.encode("utf-8"), path.read_bytes())
+
+    def test_provider_connection_test_reports_provider_error(self) -> None:
+        self.httpd.provider = FailingProvider()
+        status, _, payload = self.call("POST", "/api/provider/test", {})
+        self.assertEqual(status, 503)
+        self.assertIn("模型密钥无效", payload["error"])
 
     def test_external_manifest_is_case_scoped_and_persisted(self) -> None:
         status, _, payload = self.call("POST", "/api/cases", {"name": "甲案"})

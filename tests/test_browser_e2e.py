@@ -60,6 +60,39 @@ class QuietStaticHandler(SimpleHTTPRequestHandler):
         return
 
 
+class FakeModelHandler(SimpleHTTPRequestHandler):
+    """Deterministic local OpenAI-compatible endpoint for browser tests."""
+
+    def do_POST(self) -> None:
+        size = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(size).decode("utf-8"))
+        self.server.received.append({
+            "path": self.path,
+            "headers": dict(self.headers),
+            "payload": payload,
+        })
+        body = json.dumps({
+            "choices": [{"message": {"content": self.server.response_text}}],
+        }, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args) -> None:
+        return
+
+
+class FakeModelServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def __init__(self, server_address, handler_class, *, response_text: str):
+        super().__init__(server_address, handler_class)
+        self.response_text = response_text
+        self.received: list[dict] = []
+
+
 class BrowserFailingProvider:
     def __init__(self, message: str = "外部模型服务返回 429") -> None:
         self.message = message
@@ -78,6 +111,7 @@ class BrowserFailingProvider:
 class BrowserFeatureEndToEndTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
+        self.model_servers: list[tuple[FakeModelServer, threading.Thread]] = []
         self.backend = LocalServer(("127.0.0.1", 0), ApiHandler,
                                    db_path=Path(self.temp.name) / "browser.sqlite")
         self.backend_thread = threading.Thread(target=self.backend.serve_forever, daemon=True)
@@ -113,6 +147,17 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
     def backend_url(self) -> str:
         return f"http://127.0.0.1:{self.backend.server_port}"
 
+    def _start_model_server(self, response_text: str) -> FakeModelServer:
+        model_server = FakeModelServer(("127.0.0.1", 0), FakeModelHandler, response_text=response_text)
+        model_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
+        model_thread.start()
+        self.model_servers.append((model_server, model_thread))
+        return model_server
+
+    @staticmethod
+    def _model_base_url(model_server: FakeModelServer) -> str:
+        return f"http://127.0.0.1:{model_server.server_port}/v1"
+
     def tearDown(self) -> None:
         if hasattr(self, "browser"):
             self.browser.close()
@@ -128,6 +173,10 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
             self.static_thread.join(timeout=2)
         if hasattr(self, "backend_thread"):
             self.backend_thread.join(timeout=2)
+        for model_server, model_thread in getattr(self, "model_servers", []):
+            model_server.shutdown()
+            model_server.server_close()
+            model_thread.join(timeout=2)
         self.temp.cleanup()
 
     def _seed_official_sources(self) -> None:
@@ -562,6 +611,56 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
             restore_backend.server_close()
             restore_thread.join(timeout=2)
 
+    def test_browser_external_model_success_requires_confirmation_and_uses_manifest(self) -> None:
+        model_server = self._start_model_server("外部模型成功答复：已基于确认材料形成研究意见。")
+        self.page.locator("details.settings summary").click()
+        self.page.locator("#providerName").fill("浏览器成功供应商")
+        self.page.locator("#providerUrl").fill(self._model_base_url(model_server))
+        self.page.locator("#providerModel").fill("browser-model")
+        self.page.locator("#providerKey").fill("browser-success-key")
+        with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST"):
+            self.page.locator("#providerForm button[type='submit']").click()
+        expect(self.page.locator("#providerResult")).to_have_text("连接测试成功", timeout=8_000)
+        self.assertEqual(len(model_server.received), 1)
+        self._create_case("成功案件")
+        self._import_private_case_material(
+            "external-success.txt", "成功外发资料",
+            "SUCCESS_EXTERNAL_TOKEN 与金额100000元的事实依据。",
+        )
+        question = "根据SUCCESS_EXTERNAL_TOKEN分析事实依据，形成研究意见。"
+        self.page.locator("#question").fill(question)
+        self.page.locator("#externalAllowed").check()
+        with self.page.expect_response(lambda response: "/api/research/preview" in response.url and response.request.method == "POST"):
+            self.page.locator("#previewExternal").click()
+        expect(self.page.locator("#externalManifest")).to_contain_text("本次拟发送 1 条材料", timeout=8_000)
+        expect(self.page.locator("#externalManifest")).to_contain_text("成功外发资料")
+        expect(self.page.locator("#externalManifest")).to_contain_text("SUCCESS_EXTERNAL_TOKEN")
+        expect(self.page.locator("#confirmWrap")).to_be_visible()
+        expect(self.page.locator("#confirmWrap")).to_contain_text("接收方、用途和拟发送材料范围")
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.locator("#researchForm button[type='submit']").click()
+        self.assertEqual(len(model_server.received), 1)
+        self.page.locator("#externalConfirmed").check()
+        with self.page.expect_request(lambda request: "/api/research" in request.url and request.method == "POST") as request_info:
+            self.page.locator("#researchForm button[type='submit']").click()
+        payload = request_info.value.post_data_json
+        self.assertTrue(payload["external_allowed"])
+        self.assertTrue(payload["external_confirmed"])
+        self.assertTrue(payload["external_material_ids"])
+        expect(self.page.locator("#researchResult")).to_contain_text("外部模型成功答复", timeout=12_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("成功外发资料")
+        expect(self.page.locator("#researchResult")).to_contain_text("SUCCESS_EXTERNAL_TOKEN")
+        expect(self.page.locator("#researchResult")).to_contain_text("外发材料清单")
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+        self.assertEqual(len(model_server.received), 2)
+        model_request = model_server.received[-1]
+        self.assertEqual(model_request["path"], "/v1/chat/completions")
+        self.assertEqual(model_request["headers"].get("Authorization"), "Bearer browser-success-key")
+        self.assertEqual(model_request["payload"]["model"], "browser-model")
+        user_message = model_request["payload"]["messages"][-1]["content"]
+        self.assertIn("SUCCESS_EXTERNAL_TOKEN", user_message)
+        self.assertIn(question, user_message)
+
     def test_browser_external_model_failure_preserves_blocked_task_and_citations(self) -> None:
         failing_provider = BrowserFailingProvider()
         self.backend.provider = failing_provider
@@ -603,6 +702,24 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         expect(self.page.locator("#researchResult")).to_contain_text("引用与原文回查", timeout=8_000)
         expect(self.page.locator("#researchResult")).to_contain_text("外发材料清单", timeout=8_000)
         self.assertEqual(failing_provider.calls, 1)
+
+    def test_browser_provider_configuration_and_connection_test(self) -> None:
+        model_server = self._start_model_server("连接测试成功")
+        self.page.locator("details.settings summary").click()
+        self.page.locator("#providerName").fill("浏览器供应商")
+        self.page.locator("#providerUrl").fill(self._model_base_url(model_server))
+        self.page.locator("#providerModel").fill("browser-model")
+        self.page.locator("#providerKey").fill("browser-secret-key")
+        with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST"):
+            self.page.locator("#providerForm button[type='submit']").click()
+        expect(self.page.locator("#providerResult")).to_have_text("连接测试成功", timeout=8_000)
+        expect(self.page.locator("#status")).to_have_text("后端已连接", timeout=8_000)
+        expect(self.page.locator("#statusDetail")).to_contain_text("模型：browser-model")
+        self.assertEqual(len(model_server.received), 1)
+        self.assertEqual(model_server.received[0]["path"], "/v1/chat/completions")
+        self.assertEqual(model_server.received[0]["headers"].get("Authorization"), "Bearer browser-secret-key")
+        self.assertEqual(model_server.received[0]["payload"]["model"], "browser-model")
+        self.assertNotIn("browser-secret-key", (Path(self.temp.name) / "browser.sqlite").read_bytes().decode("utf-8", errors="ignore"))
 
 if __name__ == "__main__":
     unittest.main()
