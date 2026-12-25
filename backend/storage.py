@@ -182,6 +182,20 @@ class Storage:
           UNIQUE(law_name, article, effective_from, content_hash)
         );
         CREATE INDEX IF NOT EXISTS law_versions_lookup ON law_versions(law_name, article, effective_from);
+        CREATE TABLE IF NOT EXISTS provider_configs (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL,
+          base_url TEXT NOT NULL, model TEXT NOT NULL, key_ref TEXT NOT NULL,
+          active INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS provider_configs_active_idx ON provider_configs(active, updated_at);
+        CREATE TABLE IF NOT EXISTS audit_events (
+          id TEXT PRIMARY KEY, event_type TEXT NOT NULL, task_id TEXT,
+          case_id TEXT, provider TEXT, model TEXT, status TEXT NOT NULL,
+          duration_ms INTEGER, material_count INTEGER NOT NULL DEFAULT 0,
+          error TEXT, created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS audit_events_case_idx ON audit_events(case_id, created_at);
         """)
         # Cards were intentionally kept backwards compatible with the first
         # milestone.  These columns describe reusable method metadata only.
@@ -196,6 +210,9 @@ class Storage:
         for name, definition in additions.items():
             if name not in existing_columns:
                 self.db.execute(f"ALTER TABLE cards ADD COLUMN {name} {definition}")
+        provider_columns = {row[1] for row in self.db.execute("PRAGMA table_info(provider_configs)").fetchall()}
+        if "key_ref" not in provider_columns:
+            self.db.execute("ALTER TABLE provider_configs ADD COLUMN key_ref TEXT NOT NULL DEFAULT ''")
         task_columns = {row[1] for row in self.db.execute("PRAGMA table_info(tasks)").fetchall()}
         if "external_materials_json" not in task_columns:
             self.db.execute("ALTER TABLE tasks ADD COLUMN external_materials_json TEXT NOT NULL DEFAULT '[]'")
@@ -217,6 +234,112 @@ class Storage:
         with self.db:
             self.db.execute("INSERT INTO cases(id,name,created_at) VALUES(?,?,?)", (case_id, name, now()))
         return {"id": case_id, "name": name}
+
+    @_synchronised
+    def list_provider_configs(self) -> list[dict[str, Any]]:
+        """Return provider metadata without any API key material."""
+        rows = self.db.execute(
+            "SELECT id,name,protocol,base_url,model,key_ref,active,created_at,updated_at "
+            "FROM provider_configs ORDER BY active DESC, updated_at DESC"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    @_synchronised
+    def upsert_provider_config(self, *, provider_id: str | None = None,
+                               name: str | None = None, protocol: str | None = None,
+                               base_url: str, model: str, key_ref: str | None = None,
+                               active: bool = True) -> dict[str, Any]:
+        """Persist non-secret provider metadata and optionally mark it active."""
+        provider_id = _clean(provider_id, 120) or _id("provider")
+        name = _clean(name, 120) or "外部模型服务"
+        protocol = _clean(protocol, 60) or "openai_compatible"
+        base_url = _clean(base_url, 200) or ""
+        model = _clean(model, 160) or ""
+        key_ref = _clean(key_ref, 200) or f"memory:{provider_id}"
+        if not base_url or not model:
+            raise ValueError("base_url 和 model 必填")
+        timestamp = now()
+        with self.db:
+            if active:
+                self.db.execute("UPDATE provider_configs SET active=0")
+            self.db.execute(
+                """INSERT INTO provider_configs
+                   (id,name,protocol,base_url,model,key_ref,active,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     name=excluded.name, protocol=excluded.protocol,
+                     base_url=excluded.base_url, model=excluded.model, key_ref=excluded.key_ref,
+                     active=excluded.active, updated_at=excluded.updated_at""",
+                (provider_id, name, protocol, base_url, model, key_ref, int(active), timestamp, timestamp),
+            )
+        row = self.db.execute(
+            "SELECT id,name,protocol,base_url,model,key_ref,active,created_at,updated_at "
+            "FROM provider_configs WHERE id=?", (provider_id,)
+        ).fetchone()
+        return dict(row)
+
+    @_synchronised
+    def set_active_provider(self, provider_id: str) -> dict[str, Any]:
+        provider_id = _clean(provider_id, 120) or ""
+        with self.db:
+            row = self.db.execute("SELECT id FROM provider_configs WHERE id=?", (provider_id,)).fetchone()
+            if not row:
+                raise ValueError("供应商配置不存在")
+            self.db.execute("UPDATE provider_configs SET active=0")
+            self.db.execute("UPDATE provider_configs SET active=1, updated_at=? WHERE id=?", (now(), provider_id))
+        row = self.db.execute(
+            "SELECT id,name,protocol,base_url,model,key_ref,active,created_at,updated_at "
+            "FROM provider_configs WHERE id=?", (provider_id,)
+        ).fetchone()
+        return dict(row)
+
+    @_synchronised
+    def record_audit_event(self, *, event_type: str, task_id: str | None = None,
+                           case_id: str | None = None, provider: str | None = None,
+                           model: str | None = None, status: str,
+                           duration_ms: int | None = None, material_count: int = 0,
+                           error: str | None = None) -> dict[str, Any]:
+        """Store external-call metadata without prompts, excerpts, or secrets."""
+        event_id = _id("audit")
+        created_at = now()
+        event_type = _clean(event_type, 80) or "event"
+        status = _clean(status, 40) or "unknown"
+        safe_duration = max(0, int(duration_ms or 0))
+        safe_count = max(0, int(material_count or 0))
+        error = _clean(error, 500)
+        with self.db:
+            self.db.execute(
+                """INSERT INTO audit_events
+                (id,event_type,task_id,case_id,provider,model,status,duration_ms,material_count,error,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (event_id, event_type, _clean(task_id, 120), _clean(case_id, 120),
+                 _clean(provider, 200), _clean(model, 200), status,
+                 safe_duration, safe_count, error, created_at),
+            )
+        return {
+            "id": event_id, "event_type": event_type,
+            "task_id": _clean(task_id, 120), "case_id": _clean(case_id, 120),
+            "provider": _clean(provider, 200), "model": _clean(model, 200),
+            "status": status, "duration_ms": safe_duration,
+            "material_count": safe_count, "error": error, "created_at": created_at,
+        }
+
+    @_synchronised
+    def list_audit_events(self, case_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        if case_id:
+            rows = self.db.execute(
+                "SELECT id,event_type,task_id,case_id,provider,model,status,duration_ms,material_count,error,created_at "
+                "FROM audit_events WHERE case_id=? OR case_id IS NULL ORDER BY created_at DESC LIMIT ?",
+                (case_id, limit),
+            ).fetchall()
+        else:
+            rows = self.db.execute(
+                "SELECT id,event_type,task_id,case_id,provider,model,status,duration_ms,material_count,error,created_at "
+                "FROM audit_events WHERE case_id IS NULL ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def _scope(self, case_id: str | None) -> tuple[str, ...]:
         if case_id:

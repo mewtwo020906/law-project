@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from urllib.parse import quote
 import importlib.util
@@ -30,7 +31,7 @@ except ImportError:  # pragma: no cover - depends on the local test environment
     sync_playwright = None
     expect = None
 
-from model_provider import ProviderNotConfigured  # noqa: E402
+from model_provider import ModelProvider, ProviderNotConfigured  # noqa: E402
 from official_sources import OfficialSourceAdapter  # noqa: E402
 from server import ApiHandler, LocalServer  # noqa: E402
 
@@ -71,6 +72,8 @@ class FakeModelHandler(SimpleHTTPRequestHandler):
             "headers": dict(self.headers),
             "payload": payload,
         })
+        if self.server.delay_seconds:
+            time.sleep(self.server.delay_seconds)
         body = json.dumps({
             "choices": [{"message": {"content": self.server.response_text}}],
         }, ensure_ascii=False).encode("utf-8")
@@ -78,7 +81,12 @@ class FakeModelHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError):
+            # A timed-out client closes its socket before the deterministic
+            # delayed response is written.
+            return
 
     def log_message(self, *_args) -> None:
         return
@@ -87,9 +95,10 @@ class FakeModelHandler(SimpleHTTPRequestHandler):
 class FakeModelServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
-    def __init__(self, server_address, handler_class, *, response_text: str):
+    def __init__(self, server_address, handler_class, *, response_text: str, delay_seconds: float = 0.0):
         super().__init__(server_address, handler_class)
         self.response_text = response_text
+        self.delay_seconds = delay_seconds
         self.received: list[dict] = []
 
 
@@ -147,8 +156,9 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
     def backend_url(self) -> str:
         return f"http://127.0.0.1:{self.backend.server_port}"
 
-    def _start_model_server(self, response_text: str) -> FakeModelServer:
-        model_server = FakeModelServer(("127.0.0.1", 0), FakeModelHandler, response_text=response_text)
+    def _start_model_server(self, response_text: str, *, delay_seconds: float = 0.0) -> FakeModelServer:
+        model_server = FakeModelServer(("127.0.0.1", 0), FakeModelHandler,
+                                       response_text=response_text, delay_seconds=delay_seconds)
         model_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
         model_thread.start()
         self.model_servers.append((model_server, model_thread))
@@ -703,6 +713,146 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         expect(self.page.locator("#researchResult")).to_contain_text("外发材料清单", timeout=8_000)
         self.assertEqual(failing_provider.calls, 1)
 
+    def test_browser_external_model_timeout_marks_blocked_task(self) -> None:
+        model_server = self._start_model_server(
+            "不会到达浏览器的超时响应", delay_seconds=0.35,
+        )
+        provider = ModelProvider(
+            base_url=self._model_base_url(model_server),
+            model="timeout-model",
+            api_key="timeout-key",
+            name="浏览器超时供应商",
+        )
+        provider.timeout = 0.05
+        self.backend.provider = provider
+        material = self._write_text_fixture(
+            "external-timeout-material.txt",
+            "标题：超时测试材料\n来源：浏览器超时测试\n正文：TIMEOUT_EXTERNAL_BROWSER_TOKEN 的事实依据。",
+        )
+        self.page.locator("#files").set_input_files(material)
+        self.page.locator("#visibility").select_option("public")
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_contain_text("导入 1 篇", timeout=8_000)
+
+        question = "根据TIMEOUT_EXTERNAL_BROWSER_TOKEN分析材料，形成研究意见。"
+        self.page.locator("#question").fill(question)
+        self.page.locator("#externalAllowed").check()
+        with self.page.expect_response(lambda response: "/api/research/preview" in response.url and response.request.method == "POST"):
+            self.page.locator("#previewExternal").click()
+        self.page.locator("#externalConfirmed").check()
+        with self.page.expect_response(lambda response: "/api/research" in response.url and response.request.method == "POST") as response_info:
+            self.page.locator("#researchForm button[type='submit']").click()
+        response = response_info.value
+        self.assertEqual(response.status, 503)
+        expect(self.page.locator("#researchResult")).to_contain_text("外部模型服务请求超时", timeout=8_000)
+        expect(self.page.locator("#auditLog")).to_contain_text("失败", timeout=8_000)
+        expect(self.page.locator("#auditLog")).to_contain_text("外部模型服务请求超时")
+        expect(self.page.locator("#auditLog")).to_contain_text("材料 1 条")
+        self.assertEqual(len(model_server.received), 1)
+
+        self.page.reload(wait_until="networkidle")
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+        expect(self.page.locator("#history")).to_contain_text("blocked", timeout=8_000)
+        self.page.locator("#history [data-task]").first.click()
+        expect(self.page.locator("#researchResult")).to_contain_text("blocked", timeout=8_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("外部模型服务不可用", timeout=8_000)
+        steps = self.page.locator("#researchResult .step-list li")
+        expect(steps.nth(7).locator(".step-status")).to_have_text("blocked")
+        expect(self.page.locator("#researchResult")).to_contain_text("TIMEOUT_EXTERNAL_BROWSER_TOKEN", timeout=8_000)
+
+    def test_browser_multiple_provider_switch_and_metadata_persistence(self) -> None:
+        provider_a = self._start_model_server("供应商A连接测试成功")
+        provider_b = self._start_model_server("供应商B连接测试成功")
+        self.page.locator("details.settings summary").click()
+
+        self.page.locator("#providerName").fill("供应商A")
+        self.page.locator("#providerUrl").fill(self._model_base_url(provider_a))
+        self.page.locator("#providerModel").fill("model-a")
+        self.page.locator("#providerKey").fill("provider-a-key")
+        with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST"):
+            self.page.locator("#providerForm button[type='submit']").click()
+        expect(self.page.locator("#providerResult")).to_have_text("连接测试成功", timeout=8_000)
+
+        self.page.locator("#providerSelect").select_option(value="")
+        self.page.locator("#providerName").fill("供应商B")
+        self.page.locator("#providerUrl").fill(self._model_base_url(provider_b))
+        self.page.locator("#providerModel").fill("model-b")
+        self.page.locator("#providerKey").fill("provider-b-key")
+        with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST"):
+            self.page.locator("#providerForm button[type='submit']").click()
+        expect(self.page.locator("#providerResult")).to_have_text("连接测试成功", timeout=8_000)
+        expect(self.page.locator("#statusDetail")).to_contain_text("模型：model-b")
+        expect(self.page.locator("#providerSelect option")).to_have_count(3)
+        self.assertEqual(len(provider_a.received), 1)
+        self.assertEqual(len(provider_b.received), 1)
+
+        # A fresh page reload reads the two non-secret profiles from SQLite.
+        self.page.reload(wait_until="networkidle")
+        self.page.locator("details.settings summary").click()
+        expect(self.page.locator("#providerSelect option")).to_have_count(3, timeout=8_000)
+        expect(self.page.locator("#providerSelect")).to_contain_text("供应商A")
+        expect(self.page.locator("#providerSelect")).to_contain_text("供应商B")
+        expect(self.page.locator("#providerModel")).to_have_value("model-b")
+        provider_payload = self.page.evaluate(
+            """async backend => await (await fetch(backend + '/api/providers')).json()""",
+            self.backend_url,
+        )
+        self.assertTrue(all(item["key_ref"].startswith("memory:") for item in provider_payload["providers"]))
+        self.assertNotIn("provider-a-key", json.dumps(provider_payload, ensure_ascii=False))
+        self.assertNotIn("provider-b-key", json.dumps(provider_payload, ensure_ascii=False))
+
+        self.page.locator("#providerSelect").select_option(label="供应商A · model-a")
+        self.page.locator("#switchProvider").click()
+        expect(self.page.locator("#statusDetail")).to_contain_text("模型：model-a", timeout=8_000)
+        answer_a = self.page.evaluate(
+            """async backend => await (await fetch(backend + '/api/chat', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({messages: [{role: 'user', content: '切换到 A'}]})
+            })).json()""",
+            self.backend_url,
+        )
+        self.assertEqual(answer_a["answer"], "供应商A连接测试成功")
+        self.assertEqual(len(provider_a.received), 2)
+        self.page.locator("#providerSelect").select_option(label="供应商B · model-b")
+        self.page.locator("#switchProvider").click()
+        expect(self.page.locator("#statusDetail")).to_contain_text("模型：model-b", timeout=8_000)
+        answer_b = self.page.evaluate(
+            """async backend => await (await fetch(backend + '/api/chat', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({messages: [{role: 'user', content: '切换到 B'}]})
+            })).json()""",
+            self.backend_url,
+        )
+        self.assertEqual(answer_b["answer"], "供应商B连接测试成功")
+        self.assertEqual(len(provider_b.received), 2)
+
+        # Starting a second backend on the same database confirms metadata
+        # survives a process restart while the API keys remain unavailable.
+        persisted_backend = LocalServer(
+            ("127.0.0.1", 0), ApiHandler,
+            db_path=Path(self.temp.name) / "browser.sqlite",
+        )
+        persisted_thread = threading.Thread(target=persisted_backend.serve_forever, daemon=True)
+        persisted_thread.start()
+        persisted_page = self.browser.new_page(viewport={"width": 1440, "height": 2200})
+        try:
+            persisted_url = f"http://127.0.0.1:{self.static.server_port}/index.html?backend={quote(f'http://127.0.0.1:{persisted_backend.server_port}', safe='')}"
+            persisted_page.goto(persisted_url, wait_until="networkidle")
+            expect(persisted_page.locator("#status")).to_have_text("后端已连接", timeout=8_000)
+            persisted_page.locator("details.settings summary").click()
+            expect(persisted_page.locator("#providerSelect option")).to_have_count(3, timeout=8_000)
+            expect(persisted_page.locator("#providerSelect")).to_contain_text("供应商A")
+            expect(persisted_page.locator("#providerSelect")).to_contain_text("供应商B")
+            expect(persisted_page.locator("#providerModel")).to_have_value("model-b")
+            database_bytes = b"".join(path.read_bytes() for path in Path(self.temp.name).glob("browser.sqlite*"))
+            self.assertNotIn("provider-a-key".encode("utf-8"), database_bytes)
+            self.assertNotIn("provider-b-key".encode("utf-8"), database_bytes)
+        finally:
+            persisted_page.close()
+            persisted_backend.shutdown()
+            persisted_backend.server_close()
+            persisted_thread.join(timeout=2)
+
     def test_browser_provider_configuration_and_connection_test(self) -> None:
         model_server = self._start_model_server("连接测试成功")
         self.page.locator("details.settings summary").click()
@@ -719,7 +869,58 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.assertEqual(model_server.received[0]["path"], "/v1/chat/completions")
         self.assertEqual(model_server.received[0]["headers"].get("Authorization"), "Bearer browser-secret-key")
         self.assertEqual(model_server.received[0]["payload"]["model"], "browser-model")
-        self.assertNotIn("browser-secret-key", (Path(self.temp.name) / "browser.sqlite").read_bytes().decode("utf-8", errors="ignore"))
+        database_bytes = b"".join(path.read_bytes() for path in Path(self.temp.name).glob("browser.sqlite*"))
+        self.assertNotIn("browser-secret-key".encode("utf-8"), database_bytes)
+
+    def test_browser_external_audit_log_records_metadata_without_prompt_or_body(self) -> None:
+        model_server = self._start_model_server("审计测试成功答复")
+        self.backend.provider = ModelProvider(
+            base_url=self._model_base_url(model_server), model="audit-model",
+            api_key="audit-secret-key", name="浏览器审计供应商",
+        )
+        self._create_case("审计案件")
+        self._import_private_case_material(
+            "audit-material.txt", "审计外发材料",
+            "AUDIT_PRIVATE_BODY_TOKEN 与金额200000元的事实依据。",
+        )
+        question = "请基于AUDIT_PRIVATE_BODY_TOKEN分析本案外发材料并形成研究意见。"
+        self.page.locator("#question").fill(question)
+        self.page.locator("#externalAllowed").check()
+        with self.page.expect_response(lambda response: "/api/research/preview" in response.url and response.request.method == "POST"):
+            self.page.locator("#previewExternal").click()
+        self.page.locator("#externalConfirmed").check()
+        with self.page.expect_response(lambda response: "/api/research" in response.url and response.request.method == "POST") as response_info:
+            self.page.locator("#researchForm button[type='submit']").click()
+        self.assertEqual(response_info.value.status, 200)
+        audit = self.page.locator("#auditLog")
+        expect(audit).to_contain_text("外部模型调用", timeout=8_000)
+        expect(audit).to_contain_text("成功", timeout=8_000)
+        expect(audit).to_contain_text("浏览器审计供应商", timeout=8_000)
+        expect(audit).to_contain_text("audit-model", timeout=8_000)
+        expect(audit).to_contain_text("材料 1 条", timeout=8_000)
+        self.assertNotIn("AUDIT_PRIVATE_BODY_TOKEN", audit.inner_text())
+        self.assertNotIn("audit-secret-key", audit.inner_text())
+
+        case_id = self.page.locator("#caseSelect").input_value()
+        audit_payload = self.page.evaluate(
+            """async ({backend, caseId}) => {
+                const response = await fetch(`${backend}/api/audit?case_id=${encodeURIComponent(caseId)}`);
+                return await response.json();
+            }""",
+            {"backend": self.backend_url, "caseId": case_id},
+        )
+        self.assertTrue(audit_payload["events"])
+        event = audit_payload["events"][0]
+        self.assertEqual(event["event_type"], "external_model_call")
+        self.assertEqual(event["status"], "success")
+        self.assertEqual(event["provider"], "浏览器审计供应商")
+        self.assertEqual(event["model"], "audit-model")
+        self.assertEqual(event["material_count"], 1)
+        self.assertGreaterEqual(event["duration_ms"], 0)
+        serialized_audit = json.dumps(audit_payload, ensure_ascii=False)
+        self.assertNotIn("AUDIT_PRIVATE_BODY_TOKEN", serialized_audit)
+        self.assertNotIn("audit-secret-key", serialized_audit)
+        self.assertNotIn(question, serialized_audit)
 
 if __name__ == "__main__":
     unittest.main()

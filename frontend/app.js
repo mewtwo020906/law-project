@@ -4,6 +4,8 @@ const $ = (selector) => document.querySelector(selector);
 let currentTask = null;
 let externalManifestQuestion = '';
 let externalManifestMaterials = [];
+let currentProviderId = '';
+let providerCatalog = [];
 
 async function api(path, options = {}) {
   const response = await fetch(backend + path, { cache: 'no-store', ...options });
@@ -29,6 +31,26 @@ async function checkHealth() {
     setStatus('后端已连接', 'ok', provider.configured ? `模型：${provider.model}` : '外部模型未配置');
   } catch (error) {
     setStatus('未连接', 'error', error.message);
+  }
+}
+async function loadProviders() {
+  try {
+    const result = await api('/api/providers');
+    providerCatalog = result.providers || [];
+    const select = $('#providerSelect');
+    const selected = currentProviderId || result.active_provider_id || '';
+    select.innerHTML = '<option value="">新建供应商配置</option>' + providerCatalog.map(provider => `<option value="${esc(provider.id)}">${esc(provider.name)} · ${esc(provider.model)}</option>`).join('');
+    currentProviderId = selected;
+    if (selected && providerCatalog.some(provider => provider.id === selected)) select.value = selected;
+    const active = providerCatalog.find(provider => provider.id === selected);
+    if (active && !$('#providerName').value) {
+      $('#providerName').value = active.name || '';
+      $('#providerProtocol').value = active.protocol || 'openai_compatible';
+      $('#providerUrl').value = active.base_url || '';
+      $('#providerModel').value = active.model || '';
+    }
+  } catch (error) {
+    $('#providerResult').textContent = '供应商配置加载失败：' + error.message;
   }
 }
 async function loadCases() {
@@ -119,7 +141,7 @@ async function readFile(file) {
   });
 }
 $('#refresh').addEventListener('click', checkHealth);
-$('#caseSelect').addEventListener('change', () => { externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; loadDocuments(); loadCaseRecords(); loadHistory(); $('#scopeHint').textContent = caseId() ? '当前检索公开资料和本案私人资料' : '当前只检索公开资料'; });
+$('#caseSelect').addEventListener('change', () => { externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; loadDocuments(); loadCaseRecords(); loadHistory(); loadAudit(); $('#scopeHint').textContent = caseId() ? '当前检索公开资料和本案私人资料' : '当前只检索公开资料'; });
 $('#newCase').addEventListener('click', async () => {
   const name = prompt('案件名称');
   if (!name?.trim()) return;
@@ -172,8 +194,8 @@ $('#researchForm').addEventListener('submit', async (event) => {
     const lawDate = $('#lawDate').value;
     const lawArticle = $('#lawArticle').value.trim();
     const result = await api('/api/research', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null, external_allowed: $('#externalAllowed').checked, external_confirmed: $('#externalConfirmed').checked, ...(externalManifestQuestion === question ? {external_material_ids: externalManifestMaterials.map(item => item.passage_id).filter(Boolean)} : {}), ...(lawName && lawDate ? {law_name: lawName, law_date: lawDate, law_article: lawArticle || null} : {})}) });
-    showTask(result.task); await loadHistory();
-  } catch (error) { $('#researchResult').hidden = false; $('#researchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; } finally { button.disabled = false; button.textContent = '开始研究'; }
+    showTask(result.task); await loadHistory(); await loadAudit();
+  } catch (error) { $('#researchResult').hidden = false; $('#researchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; await loadAudit(); } finally { button.disabled = false; button.textContent = '开始研究'; }
 });
 $('#refreshHistory').addEventListener('click', loadHistory);
 async function readScholarFile() {
@@ -246,10 +268,32 @@ $('#providerForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const node = $('#providerResult'); node.textContent = '测试中…';
   try {
-    await api('/api/provider', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({name: $('#providerName').value, base_url: $('#providerUrl').value, model: $('#providerModel').value, api_key: $('#providerKey').value}) });
+    const result = await api('/api/provider', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({provider_id: currentProviderId || null, name: $('#providerName').value, protocol: $('#providerProtocol').value, base_url: $('#providerUrl').value, model: $('#providerModel').value, api_key: $('#providerKey').value}) });
+    currentProviderId = result.provider_id || currentProviderId;
     await api('/api/provider/test', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
-    node.textContent = '连接测试成功'; await checkHealth();
+    node.textContent = '连接测试成功'; await loadProviders(); await checkHealth();
   } catch (error) { node.textContent = '连接失败：' + error.message; }
+});
+$('#providerSelect').addEventListener('change', () => {
+  currentProviderId = $('#providerSelect').value;
+  const provider = providerCatalog.find(item => item.id === currentProviderId);
+  if (!provider) {
+    $('#providerName').value = ''; $('#providerProtocol').value = 'openai_compatible'; $('#providerUrl').value = ''; $('#providerModel').value = ''; $('#providerKey').value = '';
+    return;
+  }
+  $('#providerName').value = provider.name || '';
+  $('#providerProtocol').value = provider.protocol || 'openai_compatible';
+  $('#providerUrl').value = provider.base_url || '';
+  $('#providerModel').value = provider.model || '';
+  $('#providerKey').value = '';
+});
+$('#switchProvider').addEventListener('click', async () => {
+  if (!currentProviderId) return;
+  try {
+    const result = await api('/api/providers/switch', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({provider_id: currentProviderId}) });
+    $('#providerResult').textContent = `已切换：${result.provider?.model || currentProviderId}`;
+    await loadProviders(); await checkHealth();
+  } catch (error) { $('#providerResult').textContent = '切换失败：' + error.message; }
 });
 async function loadCards() {
   try {
@@ -257,6 +301,15 @@ async function loadCards() {
     $('#cards').innerHTML = result.cards?.length ? result.cards.map(card => `<article class="card-row"><strong>${esc(card.name)}</strong><small>${esc(card.applicable_document || '通用')} · ${esc(card.source || '未注明来源')} · ${card.confirmed ? '已确认' : '待确认'}</small><p>${esc(card.content)}</p><small>步骤：${(card.steps || []).map(esc).join('；') || '待补充'}</small></article>`).join('') : '<p class="muted">还没有写法卡。</p>';
   } catch (error) { $('#cards').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
 }
+async function loadAudit() {
+  try {
+    const query = caseId() ? `?case_id=${encodeURIComponent(caseId())}` : '';
+    const result = await api('/api/audit' + query);
+    const statusLabels = {success: '成功', failed: '失败', blocked: '阻断'};
+    $('#auditLog').innerHTML = result.events?.length ? result.events.map(event => `<article class="card-row"><strong>外部模型调用 · ${esc(statusLabels[event.status] || event.status)}</strong><small>${esc(event.created_at)} · 任务 ${esc(event.task_id || '未关联')} · ${esc(event.provider || '未命名供应商')} · ${esc(event.model || '未注明模型')}</small><p>材料 ${esc(event.material_count)} 条 · 耗时 ${esc(event.duration_ms)} ms${event.error ? ` · ${esc(event.error)}` : ''}</p></article>`).join('') : '<p class="muted">当前范围没有外发调用记录。</p>';
+  } catch (error) { $('#auditLog').innerHTML = `<p class="error-text">审计日志加载失败：${esc(error.message)}</p>`; }
+}
+$('#refreshAudit').addEventListener('click', loadAudit);
 $('#refreshCards').addEventListener('click', loadCards);
 $('#cardForm').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -271,5 +324,5 @@ $('#cardForm').addEventListener('submit', async (event) => {
   } catch (error) { alert(error.message); }
 });
 (async function init() {
-  try { await checkHealth(); await loadCases(); await loadDocuments(); await loadCaseRecords(); await loadHistory(); await loadCards(); } catch (error) { setStatus('初始化失败', 'error', error.message); }
+  try { await checkHealth(); await loadProviders(); await loadCases(); await loadDocuments(); await loadCaseRecords(); await loadHistory(); await loadAudit(); await loadCards(); } catch (error) { setStatus('初始化失败', 'error', error.message); }
 })();

@@ -17,11 +17,12 @@ class ProviderNotConfigured(RuntimeError):
 
 class ModelProvider:
     def __init__(self, *, base_url: str | None = None, model: str | None = None,
-                 api_key: str | None = None, name: str | None = None):
+                 api_key: str | None = None, name: str | None = None,
+                 protocol: str | None = None):
         self.base_url = (base_url or os.environ.get("MODEL_PROVIDER_BASE_URL", "")).strip().rstrip("/")
         self.api_key = (api_key if api_key is not None else os.environ.get("MODEL_PROVIDER_API_KEY", "")).strip()
         self.model = (model or os.environ.get("MODEL_PROVIDER_MODEL", "")).strip()
-        self.protocol = os.environ.get("MODEL_PROVIDER_PROTOCOL", "openai_compatible").strip()
+        self.protocol = (protocol or os.environ.get("MODEL_PROVIDER_PROTOCOL", "openai_compatible")).strip()
         self.name = (name or os.environ.get("MODEL_PROVIDER_NAME", "外部模型服务")).strip() or "外部模型服务"
         self.timeout = float(os.environ.get("MODEL_PROVIDER_TIMEOUT", "1800"))
         self.last_error: str | None = None
@@ -70,7 +71,11 @@ class ModelProvider:
             with request.urlopen(req, timeout=self.timeout) as response:
                 result = json.loads(response.read().decode("utf-8"))
         except (OSError, error.URLError, json.JSONDecodeError) as exc:
-            self.last_error = "外部模型服务请求失败"
+            reason = getattr(exc, "reason", None)
+            if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError):
+                self.last_error = "外部模型服务请求超时"
+            else:
+                self.last_error = "外部模型服务请求失败"
             raise ProviderNotConfigured(self.last_error) from exc
         try:
             content = result["choices"][0]["message"].get("content")

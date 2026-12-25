@@ -9,6 +9,7 @@ import platform as host_platform
 from pathlib import Path
 import sys
 import tempfile
+import time
 from urllib.parse import parse_qs, urlsplit
 
 try:
@@ -36,8 +37,16 @@ class LocalServer(ThreadingHTTPServer):
 
     def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True, *, db_path=None):
         super().__init__(server_address, RequestHandlerClass, bind_and_activate)
-        self.provider = ModelProvider()
         self.storage = Storage(db_path)
+        self.providers: dict[str, ModelProvider] = {}
+        self.active_provider_id: str | None = None
+        self.provider = ModelProvider()
+        for config in self.storage.list_provider_configs():
+            provider = ModelProvider(base_url=config["base_url"], model=config["model"], name=config["name"], protocol=config["protocol"])
+            self.providers[config["id"]] = provider
+            if config.get("active"):
+                self.active_provider_id = config["id"]
+                self.provider = provider
         self.scholars = ScholarMode(self.storage)
         self.official_sources = OfficialSourceAdapter(self.storage)
 
@@ -153,12 +162,29 @@ class ApiHandler(BaseHTTPRequestHandler):
             if route == "/api/health":
                 self._json(200, {"ok": True, "service": "backend", "version": VERSION,
                                  "python": host_platform.python_version(), "platform": sys.platform,
-                                 "provider": self.app.provider.status(), "database": str(self.app.storage.path)})
+                                 "provider": {**self.app.provider.status(), "provider_id": self.app.active_provider_id},
+                                 "database": str(self.app.storage.path)})
+                return
+            if route == "/api/providers":
+                providers = []
+                for config in self.app.storage.list_provider_configs():
+                    provider = self.app.providers.get(config["id"])
+                    status = provider.status() if provider else {"configured": False, "error": None}
+                    providers.append({**config, "active": config["id"] == self.app.active_provider_id,
+                                      "configured": status.get("configured", False),
+                                      "connected": status.get("connected")})
+                self._json(200, {"ok": True, "providers": providers,
+                                 "active_provider_id": self.app.active_provider_id})
+                return
+            if route == "/api/audit":
+                self._json(200, {"ok": True, "events": self.app.storage.list_audit_events(
+                    params.get("case_id", [None])[0], int(params.get("limit", [100])[0]))})
                 return
             if route == "/api/info":
                 self._json(200, {"ok": True, "service": "backend", "project": "cross-platform-workbench",
                                  "law_read_only": True, "project_root": str(PROJECT_ROOT),
-                                 "provider": self.app.provider.status(), "api_version": VERSION,
+                                 "provider": {**self.app.provider.status(), "provider_id": self.app.active_provider_id},
+                                 "api_version": VERSION,
                                  "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "official_historical_sources", "case_import", "scholar_mode", "docx_export", "external_material_manifest"]})
                 return
             if route == "/api/cases":
@@ -347,9 +373,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                 steps, answer, flow_status = execute_research_flow(question.strip(), result, case_id=case_id, cards=cards, law_source=law_source)
                 if external_allowed and external_confirmed:
                     context = "\n".join(item["excerpt"] for item in external_materials)
+                    call_started = time.perf_counter()
+                    provider_status = self.app.provider.status()
                     try:
                         answer = self.app.provider.chat([{"role": "system", "content": "你是法律研究助手，只能基于提供的本地材料回答，明确标注待核实内容。"}, {"role": "user", "content": f"问题：{question}\n本地材料：\n{context}"}], max_tokens=1600)
                     except ProviderNotConfigured as error:
+                        self.app.storage.record_audit_event(
+                            event_type="external_model_call", task_id=task["id"], case_id=case_id,
+                            provider=provider_status.get("provider"), model=provider_status.get("model"),
+                            status="failed", duration_ms=int((time.perf_counter() - call_started) * 1000),
+                            material_count=len(external_materials), error=str(error),
+                        )
                         for step in steps:
                             if step["id"] == "S07":
                                 step["status"] = "blocked"
@@ -358,6 +392,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                                                      status="blocked", error=str(error), steps=steps,
                                                      external_materials=external_materials)
                         raise
+                    self.app.storage.record_audit_event(
+                        event_type="external_model_call", task_id=task["id"], case_id=case_id,
+                        provider=provider_status.get("provider"), model=provider_status.get("model"),
+                        status="success", duration_ms=int((time.perf_counter() - call_started) * 1000),
+                        material_count=len(external_materials),
+                    )
                 finished = self.app.storage.finish_task(task["id"], answer=answer, citations=citations,
                                                        status=flow_status, steps=steps,
                                                        external_materials=external_materials)
@@ -388,8 +428,36 @@ class ApiHandler(BaseHTTPRequestHandler):
                 base_url, model = data.get("base_url"), data.get("model")
                 if not isinstance(base_url, str) or not isinstance(model, str):
                     raise ValueError("base_url 和 model 必填")
-                self.app.provider = ModelProvider(base_url=base_url, model=model, api_key=data.get("api_key"), name=data.get("name"))
-                self._json(200, {"ok": True, "provider": self.app.provider.status()})
+                provider_id = data.get("provider_id")
+                existing = self.app.providers.get(str(provider_id)) if provider_id else None
+                api_key = data.get("api_key")
+                if not isinstance(api_key, str) or not api_key.strip():
+                    api_key = getattr(existing, "api_key", "")
+                config = self.app.storage.upsert_provider_config(
+                    provider_id=str(provider_id) if provider_id else None,
+                    name=data.get("name"), protocol=data.get("protocol"),
+                    base_url=base_url, model=model, key_ref=data.get("key_ref"), active=True,
+                )
+                self.app.provider = ModelProvider(base_url=base_url, model=model,
+                                                  api_key=api_key, name=config["name"], protocol=config["protocol"])
+                self.app.providers[config["id"]] = self.app.provider
+                self.app.active_provider_id = config["id"]
+                self._json(200, {"ok": True, "provider_id": config["id"],
+                                 "provider": {**self.app.provider.status(), "provider_id": config["id"]}})
+                return
+            if route == "/api/providers/switch":
+                provider_id = data.get("provider_id")
+                if not isinstance(provider_id, str) or not provider_id.strip():
+                    raise ValueError("provider_id 必填")
+                config = self.app.storage.set_active_provider(provider_id)
+                provider = self.app.providers.get(provider_id)
+                if provider is None:
+                    provider = ModelProvider(base_url=config["base_url"], model=config["model"], name=config["name"], protocol=config["protocol"])
+                    self.app.providers[provider_id] = provider
+                self.app.provider = provider
+                self.app.active_provider_id = provider_id
+                self._json(200, {"ok": True, "provider_id": provider_id,
+                                 "provider": {**provider.status(), "provider_id": provider_id}})
                 return
             if route == "/api/provider/test":
                 self._json(200, {"ok": True, "answer": self.app.provider.chat([{"role": "user", "content": "仅回复连接测试成功"}], max_tokens=32), "provider": self.app.provider.status()})
