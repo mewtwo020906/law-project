@@ -15,6 +15,7 @@ import threading
 import unittest
 from urllib.parse import quote
 import importlib.util
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
@@ -141,6 +142,11 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
             paths.append(str(path))
         return paths
 
+    def _write_text_fixture(self, filename: str, content: str) -> str:
+        path = Path(self.temp.name) / filename
+        path.write_text(content, encoding="utf-8")
+        return str(path)
+
     def _import_scholar(self, title: str, content: str, kind: str) -> None:
         self.page.locator("#scholarTitle").fill(title)
         self.page.locator("#scholarContent").fill(content)
@@ -160,6 +166,33 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         path.write_bytes(document.tobytes())
         document.close()
         return str(path)
+
+    def _create_case(self, name: str) -> None:
+        self.page.once("dialog", lambda dialog: dialog.accept(name))
+        self.page.locator("#newCase").click()
+        expect(self.page.locator("#caseSelect")).to_contain_text(name, timeout=8_000)
+        self.page.locator("#caseSelect").select_option(label=name)
+
+    def _import_private_case_material(self, filename: str, title: str, text: str) -> None:
+        path = Path(self.temp.name) / filename
+        path.write_text(f"标题：{title}\n正文：{text}", encoding="utf-8")
+        self.page.locator("#visibility").select_option("private")
+        self.page.locator("#files").set_input_files(str(path))
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_contain_text("导入 1 篇", timeout=8_000)
+        expect(self.page.locator("#documents")).to_contain_text(title, timeout=8_000)
+
+    def _search_browser_text(self, query: str, expected: str) -> None:
+        self.page.locator("#searchInput").fill(query)
+        with self.page.expect_response(lambda response: "/api/search" in response.url and response.request.method == "POST"):
+            self.page.locator("#searchForm button[type='submit']").click()
+        expect(self.page.locator("#searchResult")).to_contain_text(expected, timeout=8_000)
+
+    def _run_browser_research(self, question: str) -> None:
+        self.page.locator("#question").fill(question)
+        self.page.locator("#researchForm button[type='submit']").click()
+        expect(self.page.locator("#researchResult")).to_contain_text("研究草稿", timeout=12_000)
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
 
     def test_browser_flows_for_sources_cases_and_restricted_scholar(self) -> None:
         # Official source UI queries both historical versions and surfaces a
@@ -256,6 +289,133 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.page.locator("#scholarSearchButton").click()
         expect(self.page.locator("#scholarResult")).to_contain_text("proportionality", timeout=8_000)
         expect(self.page.locator("#scholarResult")).to_contain_text("第2页")
+
+    def test_browser_research_flow_and_word_export(self) -> None:
+        material = self._write_text_fixture(
+            "research-material.txt",
+            "标题：行政处理研究材料\n来源：本地测试材料\n正文：现场记录证明行政处理事实依据。\n\n书面证据支持行政处理法律适用。\n\n比例原则要求行政处理保持必要限度。",
+        )
+        self.page.locator("#lawName").fill("公司法")
+        self.page.locator("#lawArticle").fill("第二十八条")
+        self.page.locator("#lawDate").fill("2024-06-28")
+        self.page.locator("#lawForm button[type='submit']").click()
+        expect(self.page.locator("#lawResult")).to_contain_text("2018年版", timeout=8_000)
+
+        self.page.locator("#files").set_input_files(material)
+        self.page.locator("#visibility").select_option("public")
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_contain_text("导入 1 篇", timeout=8_000)
+
+        question = "根据2024年6月28日材料，分析现场记录、书面证据和比例原则，形成研究意见。"
+        self.page.locator("#question").fill(question)
+        with self.page.expect_request(lambda request: "/api/research" in request.url and request.method == "POST") as research_request_info:
+            self.page.locator("#researchForm button[type='submit']").click()
+        research_payload = research_request_info.value.post_data_json
+        self.assertFalse(research_payload["external_allowed"])
+        self.assertFalse(research_payload["external_confirmed"])
+        expect(self.page.locator("#researchResult")).to_contain_text("研究流程", timeout=8_000)
+        result_text = self.page.locator("#researchResult").inner_text()
+        for step_id in ("S00", "S01", "S02", "S03", "S04", "S05", "S06", "S07", "S08", "S09"):
+            self.assertIn(step_id, result_text)
+        expected_statuses = ["completed", "completed", "completed", "blocked", "completed", "completed", "completed", "completed", "completed", "skipped"]
+        steps = self.page.locator("#researchResult .step-list li")
+        expect(steps).to_have_count(10)
+        for index, status in enumerate(expected_statuses):
+            expect(steps.nth(index).locator(".step-status")).to_have_text(status)
+        self.assertIn("S04 时间效力｜completed", result_text)
+        self.assertIn("引用与原文回查", result_text)
+        self.assertIn("行政处理研究材料", result_text)
+        self.assertIn("现场记录证明行政处理事实依据", result_text)
+        self.assertIn("书面证据支持行政处理法律适用", result_text)
+        self.assertIn("比例原则要求行政处理保持必要限度", result_text)
+        self.assertIn("待核实", result_text)
+        expect(self.page.locator("#researchResult .citation")).to_have_count(3)
+
+        with self.page.expect_download(timeout=8_000) as download_info:
+            self.page.locator("#researchResult .button-link").click()
+        download = download_info.value
+        self.assertTrue(download.suggested_filename.endswith(".docx"))
+        downloaded_path = download.path()
+        self.assertIsNotNone(downloaded_path)
+        with zipfile.ZipFile(downloaded_path) as archive:
+            document_xml = archive.read("word/document.xml").decode("utf-8")
+        self.assertIn("行政处理研究材料", document_xml)
+        self.assertIn("现场记录证明行政处理事实依据", document_xml)
+        self.assertIn("书面证据支持行政处理法律适用", document_xml)
+        self.assertIn("比例原则要求行政处理保持必要限度", document_xml)
+        self.assertIn("来源与原文定位", document_xml)
+        self.assertIn("待核实", document_xml)
+        for location in ("第1段", "第2段", "第3段"):
+            self.assertIn(location, document_xml)
+
+        self.page.reload(wait_until="networkidle")
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+        self.page.locator("#history [data-task]").first.click()
+        expect(self.page.locator("#researchResult")).to_contain_text("S00", timeout=8_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("行政处理研究材料")
+
+    def test_browser_case_isolation_for_documents_search_and_research(self) -> None:
+        self._create_case("案件甲")
+        self._import_private_case_material(
+            "case-a.txt", "案件甲资料",
+            "当事人：ALPHA_NAME；金额：人民币100000元；ALPHA_ONLY_TOKEN 与合同依据。",
+        )
+        self._create_case("案件乙")
+        self._import_private_case_material(
+            "case-b.txt", "案件乙资料",
+            "当事人：BETA_NAME；金额：人民币900000元；BETA_ONLY_TOKEN 与付款依据。",
+        )
+
+        expect(self.page.locator("#documents")).to_contain_text("案件乙资料")
+        self.assertNotIn("案件甲资料", self.page.locator("#documents").inner_text())
+        self._search_browser_text("BETA_ONLY_TOKEN", "案件乙资料")
+        self._search_browser_text("ALPHA_ONLY_TOKEN", "未找到可靠命中")
+        self._search_browser_text("BETA_NAME", "BETA_NAME")
+        self._search_browser_text("ALPHA_NAME", "未找到可靠命中")
+        self._search_browser_text("900000元", "900000元")
+        self._search_browser_text("100000元", "未找到可靠命中")
+
+        self.page.locator("#caseSelect").select_option(label="案件甲")
+        expect(self.page.locator("#documents")).to_contain_text("案件甲资料", timeout=8_000)
+        self.assertNotIn("案件乙资料", self.page.locator("#documents").inner_text())
+        self._search_browser_text("ALPHA_ONLY_TOKEN", "案件甲资料")
+        self._search_browser_text("BETA_ONLY_TOKEN", "未找到可靠命中")
+        self._search_browser_text("ALPHA_NAME", "ALPHA_NAME")
+        self._search_browser_text("BETA_NAME", "未找到可靠命中")
+        self._search_browser_text("100000元", "100000元")
+        self._search_browser_text("900000元", "未找到可靠命中")
+
+        question_a = "根据案件甲资料中ALPHA_NAME和100000元分析合同履行依据和证据。"
+        self._run_browser_research(question_a)
+        self.page.locator("#caseSelect").select_option(label="案件乙")
+        expect(self.page.locator("#history")).not_to_contain_text(question_a, timeout=8_000)
+        question_b = "根据案件乙资料中BETA_NAME和900000元分析付款履行依据和证据。"
+        self._run_browser_research(question_b)
+        self.assertNotIn(question_a, self.page.locator("#history").inner_text())
+
+        self.page.locator("#caseSelect").select_option(label="案件甲")
+        expect(self.page.locator("#history")).to_contain_text(question_a, timeout=8_000)
+        self.assertNotIn(question_b, self.page.locator("#history").inner_text())
+        self.page.locator("#history [data-task]").first.click()
+        expect(self.page.locator("#researchResult")).to_contain_text("ALPHA_ONLY_TOKEN", timeout=8_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("ALPHA_NAME")
+        expect(self.page.locator("#researchResult")).to_contain_text("100000元")
+        self.assertNotIn("BETA_ONLY_TOKEN", self.page.locator("#researchResult").inner_text())
+        self.assertNotIn("BETA_NAME", self.page.locator("#researchResult").inner_text())
+        self.assertNotIn("900000元", self.page.locator("#researchResult").inner_text())
+        with self.page.expect_download(timeout=8_000) as download_info:
+            self.page.locator("#researchResult .button-link").click()
+        download = download_info.value
+        downloaded_path = download.path()
+        self.assertIsNotNone(downloaded_path)
+        with zipfile.ZipFile(downloaded_path) as archive:
+            document_xml = archive.read("word/document.xml").decode("utf-8")
+        self.assertIn("ALPHA_ONLY_TOKEN", document_xml)
+        self.assertIn("ALPHA_NAME", document_xml)
+        self.assertIn("100000元", document_xml)
+        self.assertNotIn("BETA_ONLY_TOKEN", document_xml)
+        self.assertNotIn("BETA_NAME", document_xml)
+        self.assertNotIn("900000元", document_xml)
 
 
 if __name__ == "__main__":

@@ -137,7 +137,10 @@ $('#researchForm').addEventListener('submit', async (event) => {
   const button = event.submitter;
   button.disabled = true; button.textContent = '研究中…';
   try {
-    const result = await api('/api/research', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null, external_allowed: $('#externalAllowed').checked, external_confirmed: $('#externalConfirmed').checked}) });
+    const lawName = $('#lawName').value.trim();
+    const lawDate = $('#lawDate').value;
+    const lawArticle = $('#lawArticle').value.trim();
+    const result = await api('/api/research', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null, external_allowed: $('#externalAllowed').checked, external_confirmed: $('#externalConfirmed').checked, ...(lawName && lawDate ? {law_name: lawName, law_date: lawDate, law_article: lawArticle || null} : {})}) });
     showTask(result.task); await loadHistory();
   } catch (error) { $('#researchResult').hidden = false; $('#researchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; } finally { button.disabled = false; button.textContent = '开始研究'; }
 });
