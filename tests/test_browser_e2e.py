@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -29,6 +30,7 @@ except ImportError:  # pragma: no cover - depends on the local test environment
     sync_playwright = None
     expect = None
 
+from model_provider import ProviderNotConfigured  # noqa: E402
 from official_sources import OfficialSourceAdapter  # noqa: E402
 from server import ApiHandler, LocalServer  # noqa: E402
 
@@ -56,6 +58,19 @@ CHROME_PATH = next((path for path in CHROME_CANDIDATES if path.exists()), None)
 class QuietStaticHandler(SimpleHTTPRequestHandler):
     def log_message(self, *_args) -> None:
         return
+
+
+class BrowserFailingProvider:
+    def __init__(self, message: str = "外部模型服务返回 429") -> None:
+        self.message = message
+        self.calls = 0
+
+    def status(self) -> dict:
+        return {"configured": True, "connected": None, "provider": "浏览器失败测试", "model": "test-model"}
+
+    def chat(self, _messages: list[dict], *, max_tokens: int = 1200) -> str:
+        self.calls += 1
+        raise ProviderNotConfigured(self.message)
 
 
 @unittest.skipUnless(sync_playwright is not None and CHROME_PATH is not None,
@@ -329,7 +344,16 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.assertIn("书面证据支持行政处理法律适用", result_text)
         self.assertIn("比例原则要求行政处理保持必要限度", result_text)
         self.assertIn("待核实", result_text)
-        expect(self.page.locator("#researchResult .citation")).to_have_count(3)
+        citations = self.page.locator("#researchResult .citation")
+        expect(citations).to_have_count(3)
+        for index, (location, excerpt) in enumerate((
+            ("第1段", "现场记录证明行政处理事实依据"),
+            ("第2段", "书面证据支持行政处理法律适用"),
+            ("第3段", "比例原则要求行政处理保持必要限度"),
+        )):
+            expect(citations.nth(index)).to_contain_text(location)
+            expect(citations.nth(index)).to_contain_text(excerpt)
+            expect(citations.nth(index)).to_contain_text("待核实")
 
         with self.page.expect_download(timeout=8_000) as download_info:
             self.page.locator("#researchResult .button-link").click()
@@ -359,6 +383,14 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.page.locator("#history [data-task]").first.click()
         expect(self.page.locator("#researchResult")).to_contain_text("S00", timeout=8_000)
         expect(self.page.locator("#researchResult")).to_contain_text("行政处理研究材料")
+        restored_citations = self.page.locator("#researchResult .citation")
+        expect(restored_citations).to_have_count(3)
+        expect(restored_citations.nth(0)).to_contain_text("第1段")
+        expect(restored_citations.nth(0)).to_contain_text("现场记录证明行政处理事实依据")
+        expect(restored_citations.nth(1)).to_contain_text("第2段")
+        expect(restored_citations.nth(1)).to_contain_text("书面证据支持行政处理法律适用")
+        expect(restored_citations.nth(2)).to_contain_text("第3段")
+        expect(restored_citations.nth(2)).to_contain_text("比例原则要求行政处理保持必要限度")
 
     def test_browser_case_isolation_for_documents_search_and_research(self) -> None:
         self._create_case("案件甲")
@@ -451,6 +483,126 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.page.locator("#externalConfirmed").check()
         self.page.locator("#caseSelect").select_option(label="案件乙")
         expect(manifest).to_be_hidden()
+
+    def test_browser_backup_download_and_restore_keeps_private_task_and_citations(self) -> None:
+        self._create_case("备份案件")
+        case_id = self.page.locator("#caseSelect").input_value()
+        public_material = self._write_text_fixture(
+            "backup-public.txt", "标题：公开备份资料\n正文：BACKUP_PUBLIC_TOKEN。",
+        )
+        self.page.locator("#visibility").select_option("public")
+        self.page.locator("#files").set_input_files(public_material)
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_contain_text("导入 1 篇", timeout=8_000)
+        self._import_private_case_material(
+            "backup-private.txt", "私人备份资料",
+            "BACKUP_PRIVATE_TOKEN 与金额100000元。",
+        )
+        question = "根据备份案件材料分析BACKUP_PRIVATE_TOKEN和证据。"
+        self._run_browser_research(question)
+
+        self.page.locator("#backupPrivate").uncheck()
+        with self.page.expect_download(timeout=8_000) as public_download_info:
+            self.page.locator("#downloadBackup").click()
+        public_download = public_download_info.value
+        public_path = public_download.path()
+        self.assertIsNotNone(public_path)
+        public_backup = json.loads(Path(public_path).read_text(encoding="utf-8"))
+        self.assertFalse(public_backup["contains_secrets"])
+        self.assertTrue(all(item["visibility"] == "public" for item in public_backup["documents"]))
+        self.assertNotIn("私人备份资料", {item["title"] for item in public_backup["documents"]})
+
+        self.page.locator("#backupPrivate").check()
+        with self.page.expect_download(timeout=8_000) as private_download_info:
+            self.page.locator("#downloadBackup").click()
+        private_download = private_download_info.value
+        private_path = private_download.path()
+        self.assertIsNotNone(private_path)
+        private_backup = json.loads(Path(private_path).read_text(encoding="utf-8"))
+        self.assertIn("私人备份资料", {item["title"] for item in private_backup["documents"]})
+        self.assertTrue(any(item["question"] == question for item in private_backup["tasks"]))
+
+        restore_backend = LocalServer(
+            ("127.0.0.1", 0), ApiHandler,
+            db_path=Path(self.temp.name) / "restore-browser.sqlite",
+        )
+        restore_thread = threading.Thread(target=restore_backend.serve_forever, daemon=True)
+        restore_thread.start()
+        restore_page = self.browser.new_page(viewport={"width": 1440, "height": 2200})
+        try:
+            target_backend = f"http://127.0.0.1:{restore_backend.server_port}"
+            restore_url = f"http://127.0.0.1:{self.static.server_port}/index.html?backend={quote(target_backend, safe='')}"
+            restore_page.goto(restore_url, wait_until="networkidle")
+            expect(restore_page.locator("#status")).to_have_text("后端已连接", timeout=8_000)
+            restore_page.evaluate(
+                """async ({backend, id, name}) => {
+                    const response = await fetch(backend + '/api/cases', {
+                        method: 'POST', headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({id, name}),
+                    });
+                    return await response.json();
+                }""",
+                {"backend": target_backend, "id": case_id, "name": "备份案件"},
+            )
+            restore_page.reload(wait_until="networkidle")
+            expect(restore_page.locator("#caseSelect")).to_contain_text("备份案件", timeout=8_000)
+            restore_page.locator("#caseSelect").select_option(value=case_id)
+            restore_page.locator("#backupPrivate").check()
+            restore_page.locator("#restoreFile").set_input_files(str(private_path))
+            restore_page.locator("#restoreBackup").click()
+            expect(restore_page.locator("#backupResult")).to_contain_text("恢复完成", timeout=8_000)
+            expect(restore_page.locator("#documents")).to_contain_text("私人备份资料", timeout=8_000)
+            expect(restore_page.locator("#history")).to_contain_text(question, timeout=8_000)
+            restore_page.locator("#history [data-task]").first.click()
+            expect(restore_page.locator("#researchResult")).to_contain_text("BACKUP_PRIVATE_TOKEN", timeout=8_000)
+            expect(restore_page.locator("#researchResult")).to_contain_text("引用与原文回查")
+        finally:
+            restore_page.close()
+            restore_backend.shutdown()
+            restore_backend.server_close()
+            restore_thread.join(timeout=2)
+
+    def test_browser_external_model_failure_preserves_blocked_task_and_citations(self) -> None:
+        failing_provider = BrowserFailingProvider()
+        self.backend.provider = failing_provider
+        material = self._write_text_fixture(
+            "external-failure-material.txt",
+            "标题：失败测试材料\n来源：浏览器失败测试\n正文：FAIL_EXTERNAL_BROWSER_TOKEN 的事实依据来自现场记录。",
+        )
+        self.page.locator("#files").set_input_files(material)
+        self.page.locator("#visibility").select_option("public")
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_contain_text("导入 1 篇", timeout=8_000)
+
+        question = "根据FAIL_EXTERNAL_BROWSER_TOKEN分析材料证据，形成研究意见。"
+        self.page.locator("#question").fill(question)
+        self.page.locator("#externalAllowed").check()
+        self.page.locator("#previewExternal").click()
+        expect(self.page.locator("#externalManifest")).to_contain_text("FAIL_EXTERNAL_BROWSER_TOKEN", timeout=8_000)
+        self.page.locator("#externalConfirmed").check()
+        with self.page.expect_response(lambda response: "/api/research" in response.url and response.request.method == "POST") as response_info:
+            self.page.locator("#researchForm button[type='submit']").click()
+        response = response_info.value
+        self.assertEqual(response.status, 503)
+        expect(self.page.locator("#researchResult")).to_contain_text("外部模型服务返回 429", timeout=8_000)
+        self.assertEqual(failing_provider.calls, 1)
+
+        self.page.reload(wait_until="networkidle")
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+        expect(self.page.locator("#history")).to_contain_text("blocked", timeout=8_000)
+        self.page.locator("#history [data-task]").first.click()
+        expect(self.page.locator("#researchResult")).to_contain_text("blocked", timeout=8_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("S00", timeout=8_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("S07 成稿", timeout=8_000)
+        steps = self.page.locator("#researchResult .step-list li")
+        expect(steps.nth(0).locator(".step-status")).to_have_text("completed")
+        expect(steps.nth(1).locator(".step-status")).to_have_text("completed")
+        expect(steps.nth(7).locator(".step-status")).to_have_text("blocked")
+        expect(steps.nth(8).locator(".step-status")).to_have_text("completed")
+        expect(self.page.locator("#researchResult")).to_contain_text("FAIL_EXTERNAL_BROWSER_TOKEN", timeout=8_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("引用与原文回查", timeout=8_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("外发材料清单", timeout=8_000)
+        self.assertEqual(failing_provider.calls, 1)
 
 if __name__ == "__main__":
     unittest.main()

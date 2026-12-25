@@ -98,7 +98,7 @@ python -m unittest tests.test_browser_e2e -v
 python -m unittest tests.test_macos_chrome_e2e -v
 ```
 
-浏览器测试会通过页面表单和文件选择器验证官方历史版本查询、三份案例导入与重复提示、限定学者选书检索、学者 PDF 页码定位、S00–S09 完整研究流程、Word 报告章节、外发材料清单、历史任务回查和案件隔离。`tests.test_macos_chrome_e2e` 只在 macOS 且检测到本机 Chrome 时启动真实分离前后端并做原生 smoke test。没有 Playwright 或 Chrome 的环境会跳过这组可选测试。
+浏览器测试会通过页面表单和文件选择器验证官方历史版本查询、三份案例导入与重复提示、限定学者选书检索、学者 PDF 页码定位、S00–S09 完整研究流程、Word 报告章节、外发材料清单、外部模型失败状态、备份恢复、引用回查、历史任务回查和案件隔离。`tests.test_macos_chrome_e2e` 只在 macOS 且检测到本机 Chrome 时启动真实分离前后端并做原生 smoke test。没有 Playwright 或 Chrome 的环境会跳过这组可选测试。
 
 `tests/test_platform_compat.py` 检查 Chrome 可用的跨平台路径、后端地址编码和 macOS 下不使用 Windows 专属进程标志。浏览器联调证据记录在 `docs/browser_e2e_evidence.md`。当前开发环境是 Windows，macOS Chrome 需要在 macOS 上执行同一浏览器命令完成原生验证。
 
