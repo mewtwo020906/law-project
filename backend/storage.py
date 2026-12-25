@@ -167,6 +167,19 @@ class Storage:
           created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         );
         """)
+        # Cards were intentionally kept backwards compatible with the first
+        # milestone.  These columns describe reusable method metadata only.
+        existing_columns = {row[1] for row in self.db.execute("PRAGMA table_info(cards)").fetchall()}
+        additions = {
+            "applicable_document": "TEXT",
+            "issues": "TEXT NOT NULL DEFAULT '[]'",
+            "steps_json": "TEXT NOT NULL DEFAULT '[]'",
+            "forbidden_json": "TEXT NOT NULL DEFAULT '[]'",
+            "confirmed": "INTEGER NOT NULL DEFAULT 0",
+        }
+        for name, definition in additions.items():
+            if name not in existing_columns:
+                self.db.execute(f"ALTER TABLE cards ADD COLUMN {name} {definition}")
         self.db.commit()
 
     @_synchronised
@@ -328,11 +341,12 @@ class Storage:
 
     @_synchronised
     def create_task(self, question: str, *, case_id: str | None = None, external_allowed: bool = False,
-                    external_confirmed: bool = False) -> dict[str, Any]:
+                    external_confirmed: bool = False, steps: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         task_id = _id("task")
         created = now()
-        steps = [{"id": f"S0{i}", "name": name, "status": "pending"} for i, name in enumerate(
-            ["识别任务和案件边界", "本地资料检索", "事实与证据对照", "争点和反方审查", "引用与质量复核"], 0)]
+        if steps is None:
+            steps = [{"id": f"S0{i}", "name": name, "status": "pending"} for i, name in enumerate(
+                ["识别任务和案件边界", "本地资料检索", "事实与证据对照", "争点和反方审查", "引用与质量复核"], 0)]
         with self.db:
             self.db.execute("""INSERT INTO tasks(id,case_id,question,status,external_allowed,external_confirmed,answer,steps_json,citations_json,error,created_at,updated_at)
               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (task_id, case_id, question, "running", int(external_allowed),
@@ -354,11 +368,13 @@ class Storage:
 
     @_synchronised
     def finish_task(self, task_id: str, *, answer: str, citations: list[dict[str, Any]],
-                    status: str = "completed", error: str | None = None) -> dict[str, Any]:
-        steps = self.db.execute("SELECT steps_json FROM tasks WHERE id=?", (task_id,)).fetchone()
-        parsed = json.loads(steps[0]) if steps else []
-        for step in parsed:
-            step["status"] = "completed" if not error else "blocked"
+                    status: str = "completed", error: str | None = None,
+                    steps: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        stored_steps = self.db.execute("SELECT steps_json FROM tasks WHERE id=?", (task_id,)).fetchone()
+        parsed = steps if steps is not None else (json.loads(stored_steps[0]) if stored_steps else [])
+        if steps is None:
+            for step in parsed:
+                step["status"] = "completed" if not error else "blocked"
         with self.db:
             self.db.execute("UPDATE tasks SET status=?,answer=?,citations_json=?,steps_json=?,error=?,updated_at=? WHERE id=?",
                             (status, answer, json.dumps(citations, ensure_ascii=False), json.dumps(parsed, ensure_ascii=False), error, now(), task_id))
@@ -384,21 +400,268 @@ class Storage:
 
     @_synchronised
     def list_cards(self) -> list[dict[str, Any]]:
-        rows = self.db.execute("SELECT id,name,content,source,created_at,updated_at FROM cards ORDER BY updated_at DESC").fetchall()
-        return [dict(row) for row in rows]
+        rows = self.db.execute("SELECT id,name,content,source,applicable_document,issues,steps_json,forbidden_json,confirmed,created_at,updated_at FROM cards ORDER BY updated_at DESC").fetchall()
+        return [self._format_card(row) for row in rows]
+
+    def _format_card(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if not row:
+            return None
+        item = dict(row)
+        for key in ("issues", "steps_json", "forbidden_json"):
+            raw = item.pop(key, "[]")
+            try:
+                item[key[:-5] if key.endswith("_json") else key] = json.loads(raw or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                item[key[:-5] if key.endswith("_json") else key] = []
+        item["confirmed"] = bool(item.get("confirmed"))
+        return item
 
     @_synchronised
-    def create_card(self, name: str, content: str, source: str | None = None) -> dict[str, Any]:
+    def create_card(self, name: str, content: str, source: str | None = None, *,
+                    applicable_document: str | None = None, issues: list[str] | None = None,
+                    steps: list[str] | None = None, forbidden: list[str] | None = None,
+                    confirmed: bool = False) -> dict[str, Any]:
         name = _clean(name, 160) or "未命名写法卡"
         content = _clean(content, 20_000) or ""
         if not content:
             raise ValueError("写法卡内容不能为空")
+        def normalise(values):
+            if values is None:
+                return []
+            if not isinstance(values, list):
+                raise ValueError("写法卡列表字段必须是数组")
+            return [str(value).strip()[:500] for value in values if str(value).strip()][:30]
+        issues = normalise(issues)
+        steps = normalise(steps)
+        forbidden = normalise(forbidden)
+        existing_count = self.db.execute("SELECT COUNT(*) FROM cards").fetchone()[0]
+        required = ["逐争点对照本案证据与原文段，缺证据明确标注", "主动寻找可能推翻初步判断的依据"]
+        if existing_count == 0:
+            steps = required + [step for step in steps if step not in required]
         card_id = _id("card")
         timestamp = now()
         with self.db:
-            self.db.execute("INSERT INTO cards(id,name,content,source,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                            (card_id, name, content, _clean(source, 500), timestamp, timestamp))
-        return {"id": card_id, "name": name, "content": content, "source": _clean(source, 500),
-                "created_at": timestamp, "updated_at": timestamp}
+            self.db.execute("""INSERT INTO cards(id,name,content,source,applicable_document,issues,steps_json,forbidden_json,confirmed,created_at,updated_at)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (card_id, name, content, _clean(source, 500),
+              _clean(applicable_document, 200), json.dumps(issues, ensure_ascii=False), json.dumps(steps, ensure_ascii=False),
+              json.dumps(forbidden, ensure_ascii=False), int(bool(confirmed)), timestamp, timestamp))
+        return self._format_card(self.db.execute("SELECT id,name,content,source,applicable_document,issues,steps_json,forbidden_json,confirmed,created_at,updated_at FROM cards WHERE id=?", (card_id,)).fetchone()) or {}
+
+    @_synchronised
+    def get_card(self, card_id: str) -> dict[str, Any] | None:
+        row = self.db.execute("SELECT id,name,content,source,applicable_document,issues,steps_json,forbidden_json,confirmed,created_at,updated_at FROM cards WHERE id=?", (card_id,)).fetchone()
+        return self._format_card(row)
+
+    @_synchronised
+    def update_card(self, card_id: str, **changes: Any) -> dict[str, Any] | None:
+        current = self.get_card(card_id)
+        if not current:
+            return None
+        allowed = {"name", "content", "source", "applicable_document", "issues", "steps", "forbidden", "confirmed"}
+        changes = {key: value for key, value in changes.items() if key in allowed and value is not None}
+        if "name" in changes:
+            changes["name"] = _clean(changes["name"], 160) or current["name"]
+        if "content" in changes:
+            changes["content"] = _clean(changes["content"], 20_000) or current["content"]
+        for key in ("issues", "steps", "forbidden"):
+            if key in changes:
+                if not isinstance(changes[key], list):
+                    raise ValueError("写法卡列表字段必须是数组")
+                changes[key + "_json"] = json.dumps([str(v).strip()[:500] for v in changes.pop(key) if str(v).strip()][:30], ensure_ascii=False)
+        if "applicable_document" in changes:
+            changes["applicable_document"] = _clean(changes["applicable_document"], 200)
+        if "source" in changes:
+            changes["source"] = _clean(changes["source"], 500)
+        if "confirmed" in changes:
+            changes["confirmed"] = int(bool(changes["confirmed"]))
+        changes["updated_at"] = now()
+        with self.db:
+            self.db.execute("UPDATE cards SET " + ",".join(f"{key}=?" for key in changes) + " WHERE id=?", (*changes.values(), card_id))
+        return self.get_card(card_id)
+
+    @_synchronised
+    def delete_card(self, card_id: str) -> bool:
+        with self.db:
+            cursor = self.db.execute("DELETE FROM cards WHERE id=?", (card_id,))
+        return cursor.rowcount > 0
+
+    @_synchronised
+    def match_cards(self, query: str, limit: int = 3) -> list[dict[str, Any]]:
+        terms = _terms(query)
+        if not terms:
+            return []
+        hits = []
+        for card in self.list_cards():
+            haystack = " ".join([str(card.get("name") or ""), str(card.get("content") or ""), str(card.get("applicable_document") or ""), " ".join(str(item) for item in (card.get("issues") or []))]).lower()
+            matched = [term for term in terms if term in haystack]
+            if matched:
+                card["match_score"] = len(matched) + (4 if query.lower() in haystack else 0)
+                hits.append(card)
+        hits.sort(key=lambda card: -card["match_score"])
+        return hits[:max(1, min(int(limit), 10))]
+
+    @_synchronised
+    def export_backup(self, *, include_private: bool = False,
+                      case_ids: list[str] | None = None) -> dict[str, Any]:
+        """Export portable data without model configuration or API keys."""
+        selected = {str(value) for value in (case_ids or []) if str(value).strip()}
+
+        def allowed(visibility: str | None, case_id: str | None) -> bool:
+            if visibility == "public":
+                return True
+            return bool(include_private and case_id and (not selected or case_id in selected))
+
+        cases = [dict(row) for row in self.db.execute(
+            "SELECT id,name,created_at FROM cases ORDER BY created_at").fetchall()]
+        documents: list[dict[str, Any]] = []
+        for row in self.db.execute("SELECT * FROM documents ORDER BY created_at").fetchall():
+            document = dict(row)
+            if not allowed(document.get("visibility"), document.get("case_id")):
+                continue
+            document["versions"] = []
+            for version_row in self.db.execute(
+                "SELECT * FROM document_versions WHERE document_id=? ORDER BY version_no",
+                (document["id"],)).fetchall():
+                version = dict(version_row)
+                version["passages"] = [dict(passage) for passage in self.db.execute(
+                    "SELECT * FROM passages WHERE version_id=? ORDER BY ordinal",
+                    (version["id"],)).fetchall()]
+                document["versions"].append(version)
+            documents.append(document)
+
+        tasks = []
+        for row in self.db.execute("SELECT * FROM tasks ORDER BY created_at").fetchall():
+            task = dict(row)
+            if allowed("private" if task.get("case_id") else "public", task.get("case_id")):
+                tasks.append(task)
+        exported_cases = [case for case in cases if include_private and
+                          (not selected or case["id"] in selected)]
+        cards = [dict(row) for row in self.db.execute(
+            "SELECT id,name,content,source,applicable_document,issues,steps_json,forbidden_json,confirmed,created_at,updated_at FROM cards ORDER BY updated_at").fetchall()]
+        return {"type": "law-workbench-backup", "schema_version": 1, "created_at": now(),
+                "includes_private": bool(include_private), "case_ids": sorted(selected),
+                "cases": exported_cases, "documents": documents, "cards": cards,
+                "tasks": tasks, "contains_secrets": False}
+
+    @_synchronised
+    def restore_backup(self, payload: dict[str, Any], *, include_private: bool = False,
+                       case_ids: list[str] | None = None) -> dict[str, int]:
+        if not isinstance(payload, dict) or payload.get("type") != "law-workbench-backup":
+            raise ValueError("备份文件类型不正确")
+        if int(payload.get("schema_version", 0)) != 1:
+            raise ValueError("不支持的备份版本")
+        if payload.get("contains_secrets"):
+            raise ValueError("备份文件包含不允许恢复的密钥字段")
+        selected = {str(value) for value in (case_ids or []) if str(value).strip()}
+
+        def allowed(visibility: str | None, case_id: str | None) -> bool:
+            if visibility == "public":
+                return True
+            return bool(include_private and case_id and (not selected or case_id in selected))
+
+        counts = {"cases_added": 0, "documents_added": 0, "versions_added": 0,
+                  "passages_added": 0, "cards_added": 0, "tasks_added": 0,
+                  "private_skipped": 0}
+        with self.db:
+            for raw_case in payload.get("cases", []):
+                if not isinstance(raw_case, dict):
+                    continue
+                case_id = _clean(raw_case.get("id"), 80)
+                if not case_id or not include_private or (selected and case_id not in selected):
+                    continue
+                before = self.db.execute("SELECT 1 FROM cases WHERE id=?", (case_id,)).fetchone()
+                self.db.execute("INSERT OR IGNORE INTO cases(id,name,created_at) VALUES(?,?,?)",
+                                (case_id, _clean(raw_case.get("name"), 120) or case_id,
+                                 _clean(raw_case.get("created_at"), 80) or now()))
+                counts["cases_added"] += int(before is None)
+
+            for raw_document in payload.get("documents", []):
+                if not isinstance(raw_document, dict):
+                    continue
+                visibility, case_id = raw_document.get("visibility"), raw_document.get("case_id")
+                if not allowed(visibility, case_id):
+                    if visibility == "private":
+                        counts["private_skipped"] += 1
+                    continue
+                document_id = _clean(raw_document.get("id"), 100)
+                if not document_id or visibility not in {"public", "private"}:
+                    continue
+                if visibility == "private" and case_id and not self.db.execute(
+                        "SELECT 1 FROM cases WHERE id=?", (case_id,)).fetchone():
+                    self.db.execute("INSERT OR IGNORE INTO cases(id,name,created_at) VALUES(?,?,?)",
+                                    (case_id, case_id, now()))
+                before = self.db.execute("SELECT 1 FROM documents WHERE id=?", (document_id,)).fetchone()
+                self.db.execute("""INSERT OR IGNORE INTO documents
+                    (id,case_id,visibility,title,category,source,url,published_at,effective_date,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (document_id, case_id, visibility,
+                    _clean(raw_document.get("title"), 300) or "未命名资料", _clean(raw_document.get("category")),
+                    _clean(raw_document.get("source")), _clean(raw_document.get("url"), 2000),
+                    _clean(raw_document.get("published_at")), _clean(raw_document.get("effective_date")),
+                    _clean(raw_document.get("created_at"), 80) or now(), _clean(raw_document.get("updated_at"), 80) or now()))
+                counts["documents_added"] += int(before is None)
+                for raw_version in raw_document.get("versions", []):
+                    if not isinstance(raw_version, dict):
+                        continue
+                    version_id, content, content_hash = (_clean(raw_version.get("id"), 100),
+                                                          raw_version.get("content"), raw_version.get("content_hash"))
+                    if not version_id or not isinstance(content, str) or not isinstance(content_hash, str):
+                        continue
+                    if hashlib.sha256(content.encode("utf-8")).hexdigest() != content_hash:
+                        raise ValueError(f"备份正文校验失败：{document_id}")
+                    before_version = self.db.execute("SELECT 1 FROM document_versions WHERE id=?", (version_id,)).fetchone()
+                    self.db.execute("""INSERT OR IGNORE INTO document_versions
+                        (id,document_id,version_no,content_hash,filename,file_format,content,imported_at)
+                        VALUES(?,?,?,?,?,?,?,?)""", (version_id, document_id, int(raw_version.get("version_no", 1)),
+                        content_hash, _clean(raw_version.get("filename"), 240) or "restore.txt",
+                        _clean(raw_version.get("file_format"), 20) or "txt", content,
+                        _clean(raw_version.get("imported_at"), 80) or now()))
+                    counts["versions_added"] += int(before_version is None)
+                    for raw_passage in raw_version.get("passages", []):
+                        if not isinstance(raw_passage, dict):
+                            continue
+                        passage_id, text = _clean(raw_passage.get("id"), 100), raw_passage.get("text")
+                        if not passage_id or not isinstance(text, str) or not text.strip():
+                            continue
+                        before_passage = self.db.execute("SELECT 1 FROM passages WHERE id=?", (passage_id,)).fetchone()
+                        self.db.execute("""INSERT OR IGNORE INTO passages
+                            (id,version_id,ordinal,page,heading,text) VALUES(?,?,?,?,?,?)""",
+                            (passage_id, version_id, int(raw_passage.get("ordinal", 1)), raw_passage.get("page"),
+                             _clean(raw_passage.get("heading")), text))
+                        counts["passages_added"] += int(before_passage is None)
+
+            for raw_card in payload.get("cards", []):
+                if not isinstance(raw_card, dict):
+                    continue
+                card_id, content = _clean(raw_card.get("id"), 100), raw_card.get("content")
+                if not card_id or not isinstance(content, str) or not content.strip():
+                    continue
+                before = self.db.execute("SELECT 1 FROM cards WHERE id=?", (card_id,)).fetchone()
+                self.db.execute("""INSERT OR IGNORE INTO cards
+                    (id,name,content,source,applicable_document,issues,steps_json,forbidden_json,confirmed,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (card_id, _clean(raw_card.get("name"), 160) or "未命名写法卡", content,
+                    _clean(raw_card.get("source"), 500), _clean(raw_card.get("applicable_document"), 200),
+                    raw_card.get("issues", "[]") if isinstance(raw_card.get("issues"), str) else json.dumps(raw_card.get("issues", []), ensure_ascii=False),
+                    raw_card.get("steps_json", "[]"), raw_card.get("forbidden_json", "[]"), int(bool(raw_card.get("confirmed"))),
+                    _clean(raw_card.get("created_at"), 80) or now(), _clean(raw_card.get("updated_at"), 80) or now()))
+                counts["cards_added"] += int(before is None)
+
+            for raw_task in payload.get("tasks", []):
+                if not isinstance(raw_task, dict):
+                    continue
+                case_id = raw_task.get("case_id")
+                if not allowed("private" if case_id else "public", case_id):
+                    continue
+                task_id = _clean(raw_task.get("id"), 100)
+                if not task_id or not isinstance(raw_task.get("question"), str):
+                    continue
+                before = self.db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone()
+                self.db.execute("""INSERT OR IGNORE INTO tasks
+                    (id,case_id,question,status,external_allowed,external_confirmed,answer,steps_json,citations_json,error,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (task_id, case_id, raw_task["question"], raw_task.get("status", "completed"),
+                    int(bool(raw_task.get("external_allowed"))), int(bool(raw_task.get("external_confirmed"))), raw_task.get("answer"),
+                    raw_task.get("steps_json", "[]"), raw_task.get("citations_json", "[]"), raw_task.get("error"),
+                    _clean(raw_task.get("created_at"), 80) or now(), _clean(raw_task.get("updated_at"), 80) or now()))
+                counts["tasks_added"] += int(before is None)
+        return counts
 
 

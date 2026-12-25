@@ -15,13 +15,15 @@ try:
     from .exporter import export_docx
     from .model_provider import ModelProvider, ProviderNotConfigured
     from .storage import Storage
+    from .research_flow import execute as execute_research_flow, new_steps as research_steps
 except ImportError:
     from exporter import export_docx
     from model_provider import ModelProvider, ProviderNotConfigured
     from storage import Storage
+    from research_flow import execute as execute_research_flow, new_steps as research_steps
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -77,6 +79,14 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _json_download(self, payload: dict, filename: str) -> None:
+        raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+        self.send_response(200)
+        self._headers(len(raw))
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        self.wfile.write(raw)
+
     def _binary(self, status: int, raw: bytes, content_type: str, filename: str) -> None:
         self.send_response(status)
         self._headers(len(raw), content_type)
@@ -116,7 +126,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "service": "backend", "project": "cross-platform-workbench",
                                  "law_read_only": True, "project_root": str(PROJECT_ROOT),
                                  "provider": self.app.provider.status(), "api_version": VERSION,
-                                 "features": ["import", "search", "case_isolation", "research_tasks", "docx_export"]})
+                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "docx_export"]})
                 return
             if route == "/api/cases":
                 self._json(200, {"ok": True, "cases": self.app.storage.list_cases()})
@@ -134,6 +144,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return
             if route == "/api/cards":
                 self._json(200, {"ok": True, "cards": self.app.storage.list_cards()})
+                return
+            if route.startswith("/api/cards/"):
+                card = self.app.storage.get_card(route.removeprefix("/api/cards/"))
+                self._json(200 if card else 404, {"ok": bool(card), "card": card} if card else {"ok": False, "error": "card_not_found"})
+                return
+            if route == "/api/backup":
+                include_private = params.get("include_private", ["0"])[0].lower() in {"1", "true", "yes"}
+                case_ids = [value for value in params.get("case_id", []) if value]
+                self._json_download(self.app.storage.export_backup(include_private=include_private, case_ids=case_ids), "law-workbench-backup.json")
                 return
             if route.startswith("/api/tasks/"):
                 task_id = route.removeprefix("/api/tasks/")
@@ -215,28 +234,47 @@ class ApiHandler(BaseHTTPRequestHandler):
                 external_allowed, external_confirmed = bool(data.get("external_allowed", False)), bool(data.get("external_confirmed", False))
                 if external_allowed and not external_confirmed:
                     raise ValueError("开启外发前必须确认接收方、用途和材料范围")
-                task = self.app.storage.create_task(question.strip(), case_id=data.get("case_id"), external_allowed=external_allowed, external_confirmed=external_confirmed)
+                selected_steps = research_steps(question.strip())
+                task = self.app.storage.create_task(question.strip(), case_id=data.get("case_id"), external_allowed=external_allowed, external_confirmed=external_confirmed, steps=selected_steps)
                 result = self.app.storage.search(question, case_id=data.get("case_id"), limit=10)
                 citations = [{"title": h["title"], "text": h["text"], "location": h["location"], "source": h.get("source"), "url": h.get("url"), "document_id": h["document_id"], "version_id": h["version_id"], "passage_id": h["passage_id"], "verification": "待核实：请回读保存的原文版本"} for h in result.get("hits", [])]
-                answer = _research_answer(question, result)
+                cards = self.app.storage.match_cards(question) if hasattr(self.app.storage, "match_cards") else []
+                steps, answer, flow_status = execute_research_flow(question.strip(), result, case_id=data.get("case_id"), cards=cards)
                 if external_allowed and external_confirmed:
                     context = "\n".join(c["text"] for c in citations[:8])
                     try:
                         answer = self.app.provider.chat([{"role": "system", "content": "你是法律研究助手，只能基于提供的本地材料回答，明确标注待核实内容。"}, {"role": "user", "content": f"问题：{question}\n本地材料：\n{context}"}], max_tokens=1600)
                     except ProviderNotConfigured as error:
-                        # Keep the task auditable. A provider outage is an
-                        # interrupted step, never a successful research result.
+                        for step in steps:
+                            if step["id"] == "S07":
+                                step["status"] = "blocked"
+                                step["reason"] = "外部模型服务不可用"
                         self.app.storage.finish_task(task["id"], answer="", citations=citations,
-                                                     status="blocked", error=str(error))
+                                                     status="blocked", error=str(error), steps=steps)
                         raise
-                finished = self.app.storage.finish_task(task["id"], answer=answer, citations=citations, status="completed")
+                finished = self.app.storage.finish_task(task["id"], answer=answer, citations=citations, status=flow_status, steps=steps)
                 self._json(200, {"ok": True, "task": finished, "search": result})
                 return
             if route == "/api/cards":
                 name, content = data.get("name"), data.get("content")
                 if not isinstance(name, str) or not isinstance(content, str):
                     raise ValueError("name 和 content 必填")
-                self._json(201, {"ok": True, "card": self.app.storage.create_card(name, content, data.get("source"))})
+                self._json(201, {"ok": True, "card": self.app.storage.create_card(name, content, data.get("source"),
+                    applicable_document=data.get("applicable_document"), issues=data.get("issues"),
+                    steps=data.get("steps"), forbidden=data.get("forbidden"), confirmed=bool(data.get("confirmed", False)))})
+                return
+            if route == "/api/restore":
+                backup = data.get("backup") if isinstance(data.get("backup"), dict) else data
+                include_private = bool(data.get("include_private", False))
+                case_ids = data.get("case_ids", [])
+                if not isinstance(case_ids, list):
+                    raise ValueError("case_ids 必须是数组")
+                self._json(200, {"ok": True, "counts": self.app.storage.restore_backup(backup, include_private=include_private, case_ids=case_ids)})
+                return
+            if route.startswith("/api/cards/"):
+                card_id = route.removeprefix("/api/cards/")
+                updated = self.app.storage.update_card(card_id, **data)
+                self._json(200 if updated else 404, {"ok": bool(updated), "card": updated} if updated else {"ok": False, "error": "card_not_found"})
                 return
             if route == "/api/provider":
                 base_url, model = data.get("base_url"), data.get("model")
@@ -253,6 +291,14 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._error(error, 503)
         except (ValueError, TypeError, OSError) as error:
             self._error(error)
+
+    def do_DELETE(self) -> None:
+        route = urlsplit(self.path).path
+        if not route.startswith("/api/cards/"):
+            self._json(404, {"ok": False, "error": "not_found"})
+            return
+        deleted = self.app.storage.delete_card(route.removeprefix("/api/cards/"))
+        self._json(200 if deleted else 404, {"ok": deleted, "deleted": deleted} if deleted else {"ok": False, "error": "card_not_found"})
 
 
 def serve(host: str, port: int, provider_base_url: str | None = None, provider_model: str | None = None) -> None:

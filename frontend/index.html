@@ -53,6 +53,10 @@
 
     <section class="card history-card"><div class="section-title"><div><h2>历史任务</h2><p>已完成结果保存在本机，重开网页后仍可查看。</p></div><button id="refreshHistory" type="button" class="ghost">刷新历史</button></div><div id="history"></div></section>
 
+    <section class="card writing-card"><div class="section-title"><div><h2>写法卡</h2><p>保存经确认的通用结构、证据组织和论证步骤。卡片不保存私人案件事实。</p></div><button id="refreshCards" type="button" class="ghost">刷新卡片</button></div><form id="cardForm" class="card-form"><input id="cardName" placeholder="卡片名称" required><input id="cardDoc" placeholder="适用文书，例如研究报告"><input id="cardIssues" placeholder="适用争点，用逗号分隔"><textarea id="cardContent" rows="3" placeholder="通用结构和论证说明" required></textarea><input id="cardSteps" placeholder="步骤，用逗号分隔"><input id="cardForbidden" placeholder="禁用情形，用逗号分隔"><input id="cardSource" placeholder="范文或确认来源"><label><input id="cardConfirmed" type="checkbox"> 我已确认此卡片不含私人案件事实</label><button type="submit">保存写法卡</button></form><div id="cards"></div></section>
+
+    <section class="card migration-card"><div class="section-title"><div><h2>备份与恢复</h2><p>备份文件不含模型密钥。公开资料、写法卡和任务默认可迁移，私人资料必须主动勾选并选择案件。</p></div></div><div class="migration-actions"><label><input id="backupPrivate" type="checkbox"> 备份当前案件私人资料</label><button id="downloadBackup" type="button">下载备份 JSON</button><label class="restore-file">选择备份文件 <input id="restoreFile" type="file" accept="application/json,.json"></label><button id="restoreBackup" type="button" class="secondary">恢复备份</button></div><div id="backupResult" class="notice" hidden></div></section>
+
     <details class="card settings"><summary>模型设置</summary><p class="muted">密钥只保存在当前进程内，不写入项目文件、日志或导出文档。</p><form id="providerForm" class="provider-form"><input id="providerName" placeholder="服务名称"><input id="providerUrl" placeholder="OpenAI 兼容 API 根地址，例如 https://…/v1"><input id="providerModel" placeholder="模型名"><input id="providerKey" type="password" autocomplete="off" placeholder="API 密钥"><div><button type="submit">保存并测试</button><span id="providerResult" class="muted"></span></div></form></details>
     <footer>本工作台只生成供用户或律师复核的研究草稿，不自动作出法律决定或对外发送文件。</footer>
   </main>

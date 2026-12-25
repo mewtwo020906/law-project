@@ -105,6 +105,32 @@ class WorkbenchApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["tasks"][0]["status"], "blocked")
 
+    def test_backup_and_restore_routes_return_portable_json(self) -> None:
+        self.call("POST", "/api/import", {
+            "visibility": "public",
+            "files": [{"filename": "public.txt", "content": "标题：备份资料\n正文：可恢复原文。"}],
+        })
+        status, raw, _ = self.call("GET", "/api/backup")
+        self.assertEqual(status, 200)
+        backup = json.loads(raw.decode("utf-8"))
+        self.assertEqual(backup["type"], "law-workbench-backup")
+        status, _, payload = self.call("POST", "/api/restore", {"backup": backup})
+        self.assertEqual(status, 200)
+        self.assertIn("documents_added", payload["counts"])
+
+    def test_complex_research_records_matched_writing_card(self) -> None:
+        status, _, payload = self.call("POST", "/api/cards", {
+            "name": "行政事实审查", "content": "按争点列出证据和反方依据。",
+            "issues": ["事实依据"], "confirmed": True,
+        })
+        self.assertEqual(status, 201)
+        status, _, payload = self.call("POST", "/api/research", {
+            "question": "根据本案材料，分析行政处理的事实依据和法律适用，形成一版带出处的研究意见。",
+        })
+        self.assertEqual(status, 200)
+        s07 = next(step for step in payload["task"]["steps"] if step["id"] == "S07")
+        self.assertIn("行政事实审查", s07["writing_cards"])
+
 
 if __name__ == "__main__":
     unittest.main()

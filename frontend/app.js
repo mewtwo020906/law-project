@@ -57,8 +57,10 @@ async function openTask(id) {
 function showTask(task) {
   currentTask = task;
   const citations = task.citations || [];
+  const steps = task.steps || [];
+  const stepMarkup = steps.length ? `<h3>研究流程</h3><ol class="step-list">${steps.map(step => `<li><strong>${esc(step.id)} ${esc(step.name)}</strong><span class="step-status ${esc(step.status)}">${esc(step.status)}</span><small>${esc(step.reason || '')}${step.writing_cards?.length ? ' · 写法卡：' + esc(step.writing_cards.join('、')) : ''}</small></li>`).join('')}</ol>` : '';
   $('#researchResult').hidden = false;
-  $('#researchResult').innerHTML = `<div class="result-head"><strong>${esc(task.status)}</strong><a class="button-link" href="${backend}/api/tasks/${encodeURIComponent(task.id)}/export${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}">下载 Word</a></div><pre>${esc(task.answer || '')}</pre><h3>引用与原文回查</h3>${citations.length ? citations.map((c, i) => `<article class="citation"><strong>[${i + 1}] ${esc(c.title)} · ${esc(c.location)}</strong><p>${esc(c.text)}</p><small>${esc(c.url || c.source || '')} · ${esc(c.verification || '待核实')}</small></article>`).join('') : '<p class="muted">没有可靠命中。</p>'}`;
+  $('#researchResult').innerHTML = `<div class="result-head"><strong>${esc(task.status)}</strong><a class="button-link" href="${backend}/api/tasks/${encodeURIComponent(task.id)}/export${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}">下载 Word</a></div><pre>${esc(task.answer || '')}</pre>${stepMarkup}<h3>引用与原文回查</h3>${citations.length ? citations.map((c, i) => `<article class="citation"><strong>[${i + 1}] ${esc(c.title)} · ${esc(c.location)}</strong><p>${esc(c.text)}</p><small>${esc(c.url || c.source || '')} · ${esc(c.verification || '待核实')}</small></article>`).join('') : '<p class="muted">没有可靠命中。</p>'}`;
 }
 async function readFile(file) {
   return new Promise((resolve, reject) => {
@@ -114,6 +116,33 @@ $('#researchForm').addEventListener('submit', async (event) => {
   } catch (error) { $('#researchResult').hidden = false; $('#researchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; } finally { button.disabled = false; button.textContent = '开始研究'; }
 });
 $('#refreshHistory').addEventListener('click', loadHistory);
+async function downloadBackup() {
+  const includePrivate = $('#backupPrivate').checked;
+  if (includePrivate && !caseId()) return alert('备份私人资料前请先选择案件');
+  const params = new URLSearchParams();
+  if (includePrivate) { params.set('include_private', '1'); params.set('case_id', caseId()); }
+  try {
+    const response = await fetch(`${backend}/api/backup?${params.toString()}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const anchor = document.createElement('a'); anchor.href = URL.createObjectURL(blob); anchor.download = 'law-workbench-backup.json'; anchor.click(); URL.revokeObjectURL(anchor.href);
+    $('#backupResult').hidden = false; $('#backupResult').textContent = includePrivate ? '已下载包含当前案件的备份。' : '已下载公开资料和写法卡备份。';
+  } catch (error) { $('#backupResult').hidden = false; $('#backupResult').textContent = '备份失败：' + error.message; }
+}
+async function restoreBackup() {
+  const file = $('#restoreFile').files[0];
+  if (!file) return alert('请先选择 JSON 备份文件');
+  const includePrivate = $('#backupPrivate').checked;
+  if (includePrivate && !caseId()) return alert('恢复私人资料前请先选择案件');
+  try {
+    const backup = JSON.parse(await file.text());
+    const result = await api('/api/restore', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ backup, include_private: includePrivate, case_ids: includePrivate ? [caseId()] : [] }) });
+    $('#backupResult').hidden = false; $('#backupResult').textContent = `恢复完成。新增资料 ${result.counts.documents_added || 0} 篇，版本 ${result.counts.versions_added || 0} 个，写法卡 ${result.counts.cards_added || 0} 张。跳过私人资料 ${result.counts.private_skipped || 0} 篇。`;
+    await loadDocuments(); await loadCards(); await loadHistory();
+  } catch (error) { $('#backupResult').hidden = false; $('#backupResult').textContent = '恢复失败：' + error.message; }
+}
+$('#downloadBackup').addEventListener('click', downloadBackup);
+$('#restoreBackup').addEventListener('click', restoreBackup);
 $('#providerForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const node = $('#providerResult'); node.textContent = '测试中…';
@@ -123,6 +152,25 @@ $('#providerForm').addEventListener('submit', async (event) => {
     node.textContent = '连接测试成功'; await checkHealth();
   } catch (error) { node.textContent = '连接失败：' + error.message; }
 });
+async function loadCards() {
+  try {
+    const result = await api('/api/cards');
+    $('#cards').innerHTML = result.cards?.length ? result.cards.map(card => `<article class="card-row"><strong>${esc(card.name)}</strong><small>${esc(card.applicable_document || '通用')} · ${esc(card.source || '未注明来源')} · ${card.confirmed ? '已确认' : '待确认'}</small><p>${esc(card.content)}</p><small>步骤：${(card.steps || []).map(esc).join('；') || '待补充'}</small></article>`).join('') : '<p class="muted">还没有写法卡。</p>';
+  } catch (error) { $('#cards').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
+}
+$('#refreshCards').addEventListener('click', loadCards);
+$('#cardForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!$('#cardConfirmed').checked) return alert('请确认卡片不含私人案件事实');
+  const split = (value) => value.split(/[,，]/).map(item => item.trim()).filter(Boolean);
+  try {
+    await api('/api/cards', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({
+      name: $('#cardName').value.trim(), content: $('#cardContent').value.trim(), source: $('#cardSource').value.trim(),
+      applicable_document: $('#cardDoc').value.trim(), issues: split($('#cardIssues').value), steps: split($('#cardSteps').value), forbidden: split($('#cardForbidden').value), confirmed: true
+    }) });
+    event.target.reset(); await loadCards();
+  } catch (error) { alert(error.message); }
+});
 (async function init() {
-  try { await checkHealth(); await loadCases(); await loadDocuments(); await loadHistory(); } catch (error) { setStatus('初始化失败', 'error', error.message); }
+  try { await checkHealth(); await loadCases(); await loadDocuments(); await loadHistory(); await loadCards(); } catch (error) { setStatus('初始化失败', 'error', error.message); }
 })();

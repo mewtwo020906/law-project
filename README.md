@@ -32,6 +32,9 @@ python platform/launch.py --check --no-browser
 - 重复内容幂等处理，更新内容创建新版本，不静默覆盖旧版本
 - 自然语言本地检索，结果含标题、来源、类别、版本、段落或 PDF 页码定位、原链接和原文
 - 研究任务持久化，记录步骤、状态、引用和失败原因
+- S00–S09 研究流程按问题复杂度调度，简单查询跳过不适用步骤，复杂任务记录 completed、skipped、blocked 和阻塞原因
+- 写法卡 CRUD、适用文书、争点、步骤和禁用情形，首张卡固定加入两条证据与反方审查步骤
+- 备份恢复支持公开资料、历史版本、段落、写法卡和任务记录，私人资料需要显式选择案件范围
 - 外发开关默认关闭。开启时必须由使用者确认材料范围，模型失败会将任务标为 blocked
 - 可编辑 Word 草稿导出，引用和待核实状态随结果写入
 - 重开网页后可查看历史任务
@@ -48,7 +51,9 @@ python platform/launch.py --check --no-browser
 - `POST /api/import`，JSON 结构为 `{"files":[{"filename":"a.txt","content_base64":"..."}],"case_id":null,"visibility":"public"}`
 - `POST /api/research`，JSON 结构为 `{"question":"...","case_id":null,"external_allowed":false,"external_confirmed":false}`
 - `GET /api/tasks`，`GET /api/tasks/<id>`
-- `GET /api/cards`，`POST /api/cards` 用于保存用户确认后的通用写法卡
+- `GET /api/cards`，`POST /api/cards`，`GET/POST/DELETE /api/cards/<id>` 用于保存和管理用户确认后的通用写法卡
+- `GET /api/backup?include_private=1&case_id=...` 下载 JSON 备份
+- `POST /api/restore` 合并恢复备份并校验正文 SHA-256
 - `GET /api/tasks/<id>/export`
 - `POST /api/provider`，`POST /api/provider/test`
 - `POST /api/chat` 保留基础 OpenAI 兼容聊天接口
@@ -77,9 +82,9 @@ python backend/cli.py --query "公司法" --case-id case_xxx
 python -m unittest discover -s tests -v
 ```
 
-当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、研究任务、外发失败状态、Word 导出以及启动器检查。
+当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、写法卡、S00–S09 流程、备份恢复、外发失败状态和 Word 导出。
 
 ## 当前边界
 
-这是按需求文档启动的第一条可验收开发闭环。全国人大历史法源、人民法院案例库授权接入、限定学者著作、写法卡界面、备份恢复和完整 S00-S09 自动编排仍需在后续迭代接入。当前外部模型调用会发送选中的本地命中片段，用户需要在开启外发前完成接收方、用途和材料范围确认，脱敏规则与更细的授权记录会在后续迭代补齐。当前研究结果是带原文引用的草稿，必须由用户或律师复核，不自动作出法律决定或对外发送。
+这是按需求文档完成的第二阶段开发。全国人大历史法源、人民法院案例库授权接入、限定学者著作、外部服务细粒度授权和完整的模型驱动论证仍需后续接入。当前 S00–S09 在本机资料范围内执行确定性步骤，缺少法源或案例时会标为 blocked，不用现行法或近似材料替代。外部模型调用会发送选中的本地命中片段，用户需要在开启外发前完成确认。当前研究结果是带原文引用的草稿，必须由用户或律师复核，不自动作出法律决定或对外发送。
 

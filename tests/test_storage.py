@@ -86,8 +86,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.store.list_tasks(case_id=self.private["id"])[0]["id"], task["id"])
 
     def test_writing_cards_are_stored_without_case_facts(self) -> None:
-        card = self.store.create_card("争点对照", "逐争点列出证据、原文和缺口。", "用户确认范文")
+        card = self.store.create_card("争点对照", "逐争点列出证据、原文和缺口。", "用户确认范文",
+                                      applicable_document="研究报告", issues=["事实依据"],
+                                      steps=["列出证据"], forbidden=["把缺证据写成已证事实"], confirmed=True)
         self.assertEqual(self.store.list_cards()[0]["id"], card["id"])
+        self.assertTrue(card["confirmed"])
+        self.assertIn("逐争点对照本案证据与原文段，缺证据明确标注", card["steps"])
+        self.assertEqual(self.store.match_cards("研究报告事实依据")[0]["id"], card["id"])
+
+    def test_task_accepts_actual_research_steps(self) -> None:
+        steps = [{"id": "S00", "name": "识别任务和案件边界", "status": "pending", "reason": "按问题调度"}]
+        task = self.store.create_task("简单查询", steps=steps)
+        self.assertEqual(task["steps"], steps)
 
     def test_concurrent_imports_are_serialised(self) -> None:
         failures: list[Exception] = []
