@@ -88,7 +88,16 @@ python backend/cli.py --query "公司法" --case-id case_xxx
 python -m unittest discover -s tests -v
 ```
 
-当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、写法卡、S00–S09 流程、备份恢复、官方历史法源、案例元数据导入、限定学者检索与 PDF 页码、外发失败状态和 Word 导出。
+当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、写法卡、S00–S09 流程、备份恢复、官方历史法源、案例元数据导入、限定学者检索与 PDF 页码、外发失败状态和 Word 导出。`tests/test_e2e_features.py` 使用真实 HTTP 服务串联三项功能和恢复后的再次查询。
+
+浏览器联调需要本机安装 Playwright Python 包和 Chrome 或 Edge。安装测试依赖后运行：
+
+```powershell
+python -m pip install -r tests/requirements-e2e.txt
+python -m unittest tests.test_browser_e2e -v
+```
+
+浏览器测试会通过页面表单和文件选择器验证官方历史版本查询、三份案例导入与重复提示、限定学者选书检索，以及刷新页面后记录重新加载。没有 Playwright 或 Chrome 的环境会跳过这组可选测试。
 
 ## 当前边界
 
