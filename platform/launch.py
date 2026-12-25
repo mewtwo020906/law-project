@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from urllib.parse import quote
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,11 @@ def _start_frontend(python: str, port: int) -> subprocess.Popen:
         cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
         creationflags=_child_flags(),
     )
+
+
+def _frontend_url(frontend_port: int, backend_url: str) -> str:
+    """Build a browser-safe URL for the separated frontend."""
+    return f"http://127.0.0.1:{frontend_port}/?backend={quote(backend_url, safe='')}"
 
 
 def _get(url: str, timeout: float = 0.5) -> dict:
@@ -99,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     backend_url = f"http://127.0.0.1:{args.backend_port}"
-    frontend_url = f"http://127.0.0.1:{args.frontend_port}/?backend={backend_url}"
+    frontend_url = _frontend_url(args.frontend_port, backend_url)
     processes: list[subprocess.Popen] = []
     try:
         python = _python()

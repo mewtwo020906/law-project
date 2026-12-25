@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 from urllib.parse import quote
+import importlib.util
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
@@ -31,11 +32,23 @@ from official_sources import OfficialSourceAdapter  # noqa: E402
 from server import ApiHandler, LocalServer  # noqa: E402
 
 
-CHROME_CANDIDATES = (
+WINDOWS_BROWSER_PATHS = (
     Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
     Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
     Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
 )
+MACOS_BROWSER_PATHS = (
+    Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+    Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+    Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+)
+LINUX_BROWSER_PATHS = (
+    Path("/usr/bin/google-chrome"),
+    Path("/usr/bin/chromium"),
+    Path("/usr/bin/microsoft-edge"),
+)
+CHROME_CANDIDATES = WINDOWS_BROWSER_PATHS + MACOS_BROWSER_PATHS + LINUX_BROWSER_PATHS
 CHROME_PATH = next((path for path in CHROME_CANDIDATES if path.exists()), None)
 
 
@@ -76,7 +89,7 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
             self.temp.cleanup()
             self.skipTest(f"local Chrome could not be launched: {error}")
         self.page = self.browser.new_page(viewport={"width": 1440, "height": 2200})
-        url = f"http://127.0.0.1:{self.static.server_port}/index.html?backend={quote(self.backend_url)}"
+        url = f"http://127.0.0.1:{self.static.server_port}/index.html?backend={quote(self.backend_url, safe='')}"
         self.page.goto(url, wait_until="networkidle")
         expect(self.page.locator("#status")).to_have_text("后端已连接", timeout=8_000)
 
@@ -134,6 +147,19 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.page.locator("#scholarKind").select_option(kind)
         self.page.locator("#scholarImportForm button[type='submit']").click()
         expect(self.page.locator("#scholarImportResult")).to_contain_text("已导入", timeout=8_000)
+
+    def _write_scholar_pdf(self) -> str:
+        if importlib.util.find_spec("fitz") is None:
+            self.skipTest("requires PyMuPDF to create the browser PDF fixture")
+        import fitz
+
+        document = fitz.open()
+        document.new_page().insert_text((72, 72), "first page context")
+        document.new_page().insert_text((72, 72), "proportionality requires necessity review")
+        path = Path(self.temp.name) / "scholar-browser.pdf"
+        path.write_bytes(document.tobytes())
+        document.close()
+        return str(path)
 
     def test_browser_flows_for_sources_cases_and_restricted_scholar(self) -> None:
         # Official source UI queries both historical versions and surfaces a
@@ -209,6 +235,27 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.page.locator("#scholarName").fill("张三")
         self.page.locator("#refreshScholarBooks").click()
         expect(self.page.locator("#scholarBooks input[type='checkbox']")).to_have_count(2, timeout=8_000)
+
+    def test_browser_scholar_pdf_upload_keeps_page_locator(self) -> None:
+        pdf_path = self._write_scholar_pdf()
+        self.page.locator("#scholarName").fill("周七")
+        self.page.locator("#scholarTitle").fill("行政裁量")
+        self.page.locator("#scholarEdition").fill("第1版")
+        self.page.locator("#scholarVersion").fill("2023")
+        self.page.locator("#scholarFile").set_input_files(pdf_path)
+        self.page.locator("#scholarKind").select_option("原话")
+        self.page.locator("#scholarImportForm button[type='submit']").click()
+        expect(self.page.locator("#scholarImportResult")).to_contain_text("已导入 行政裁量", timeout=8_000)
+        expect(self.page.locator("#scholarImportResult")).to_contain_text("识别 2 段")
+        self.page.locator("#refreshScholarBooks").click()
+        books = self.page.locator("#scholarBooks input[type='checkbox']")
+        expect(books).to_have_count(1, timeout=8_000)
+        books.check()
+        self.page.locator("#scholarQuery").fill("proportionality")
+        self.page.locator("#scholarSearchKind").select_option("原话")
+        self.page.locator("#scholarSearchButton").click()
+        expect(self.page.locator("#scholarResult")).to_contain_text("proportionality", timeout=8_000)
+        expect(self.page.locator("#scholarResult")).to_contain_text("第2页")
 
 
 if __name__ == "__main__":
