@@ -2,6 +2,8 @@ const query = new URLSearchParams(window.location.search);
 const backend = query.get('backend') || 'http://127.0.0.1:8765';
 const $ = (selector) => document.querySelector(selector);
 let currentTask = null;
+let externalManifestQuestion = '';
+let externalManifestMaterials = [];
 
 async function api(path, options = {}) {
   const response = await fetch(backend + path, { cache: 'no-store', ...options });
@@ -83,8 +85,30 @@ function showTask(task) {
   const citations = task.citations || [];
   const steps = task.steps || [];
   const stepMarkup = steps.length ? `<h3>研究流程</h3><ol class="step-list">${steps.map(step => `<li><strong>${esc(step.id)} ${esc(step.name)}</strong><span class="step-status ${esc(step.status)}">${esc(step.status)}</span><small>${esc(step.reason || '')}${step.writing_cards?.length ? ' · 写法卡：' + esc(step.writing_cards.join('、')) : ''}</small></li>`).join('')}</ol>` : '';
+  const externalMaterials = task.external_materials || [];
+  const externalMarkup = task.external_allowed
+    ? `<h3>外发材料清单</h3>${externalMaterials.length ? `<ol class="external-material-list">${externalMaterials.map(item => `<li><strong>${esc(item.title)} · ${esc(item.location)}</strong><span>${esc(item.source || '本地资料')} · ${esc(item.visibility === 'private' ? '私人案件资料' : '公开资料')}</span><p>${esc(item.excerpt || '')}</p></li>`).join('')}</ol>` : '<p class="muted">没有命中材料，本次未向外部模型发送原文。</p>'}`
+    : '<h3>外发材料清单</h3><p class="muted">本次未开启外发，没有材料发送给外部模型。</p>';
   $('#researchResult').hidden = false;
-  $('#researchResult').innerHTML = `<div class="result-head"><strong>${esc(task.status)}</strong><a class="button-link" href="${backend}/api/tasks/${encodeURIComponent(task.id)}/export${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}">下载 Word</a></div><pre>${esc(task.answer || '')}</pre>${stepMarkup}<h3>引用与原文回查</h3>${citations.length ? citations.map((c, i) => `<article class="citation"><strong>[${i + 1}] ${esc(c.title)} · ${esc(c.location)}</strong><p>${esc(c.text)}</p><small>${esc(c.url || c.source || '')} ${c.case_number ? '· ' + esc(c.case_number) : ''} ${c.court ? '· ' + esc(c.court) : ''} ${c.judgment_date ? '· ' + esc(c.judgment_date) : ''} · ${esc(c.verification || '待核实')}</small></article>`).join('') : '<p class="muted">没有可靠命中。</p>'}`;
+  $('#researchResult').innerHTML = `<div class="result-head"><strong>${esc(task.status)}</strong><a class="button-link" href="${backend}/api/tasks/${encodeURIComponent(task.id)}/export${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}">下载 Word</a></div><pre>${esc(task.answer || '')}</pre>${stepMarkup}${externalMarkup}<h3>引用与原文回查</h3>${citations.length ? citations.map((c, i) => `<article class="citation"><strong>[${i + 1}] ${esc(c.title)} · ${esc(c.location)}</strong><p>${esc(c.text)}</p><small>${esc(c.url || c.source || '')} ${c.case_number ? '· ' + c.case_number : ''} ${c.court ? '· ' + c.court : ''} ${c.judgment_date ? '· ' + c.judgment_date : ''} · ${esc(c.verification || '待核实')}</small></article>`).join('') : '<p class="muted">没有可靠命中。</p>'}`;
+}
+function renderExternalManifest(materials, question) {
+  const node = $('#externalManifest');
+  externalManifestQuestion = question;
+  externalManifestMaterials = materials;
+  node.hidden = false;
+  node.innerHTML = materials.length
+    ? `<strong>本次拟发送 ${materials.length} 条材料</strong><ol>${materials.map(item => `<li><strong>${esc(item.title)} · ${esc(item.location)}</strong><span>${esc(item.source || '本地资料')} · ${esc(item.visibility === 'private' ? '私人案件资料' : '公开资料')}</span><p>${esc(item.excerpt || '')}</p></li>`).join('')}</ol>`
+    : '<strong>本次没有命中材料</strong><p>不会向外部模型发送原文。</p>';
+}
+async function previewExternalMaterials() {
+  const question = $('#question').value.trim();
+  if (!question) return alert('请先填写研究问题');
+  const node = $('#externalManifest'); node.hidden = false; node.textContent = '正在生成拟外发材料清单…';
+  try {
+    const result = await api('/api/research/preview', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null}) });
+    renderExternalManifest(result.materials || [], question);
+  } catch (error) { node.textContent = '清单生成失败：' + error.message; }
 }
 async function readFile(file) {
   return new Promise((resolve, reject) => {
@@ -95,7 +119,7 @@ async function readFile(file) {
   });
 }
 $('#refresh').addEventListener('click', checkHealth);
-$('#caseSelect').addEventListener('change', () => { loadDocuments(); loadCaseRecords(); loadHistory(); $('#scopeHint').textContent = caseId() ? '当前检索公开资料和本案私人资料' : '当前只检索公开资料'; });
+$('#caseSelect').addEventListener('change', () => { externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; loadDocuments(); loadCaseRecords(); loadHistory(); $('#scopeHint').textContent = caseId() ? '当前检索公开资料和本案私人资料' : '当前只检索公开资料'; });
 $('#newCase').addEventListener('click', async () => {
   const name = prompt('案件名称');
   if (!name?.trim()) return;
@@ -128,7 +152,9 @@ async function search() {
 $('#searchForm').addEventListener('submit', (event) => { event.preventDefault(); search(); });
 $('#lawForm').addEventListener('submit', (event) => { event.preventDefault(); loadLawVersion(); });
 $('#caseImportForm').addEventListener('submit', importCases);
-$('#externalAllowed').addEventListener('change', () => { $('#externalNotice').hidden = !$('#externalAllowed').checked; $('#confirmWrap').hidden = !$('#externalAllowed').checked; });
+$('#externalAllowed').addEventListener('change', () => { $('#externalNotice').hidden = !$('#externalAllowed').checked; $('#confirmWrap').hidden = !$('#externalAllowed').checked; externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; });
+$('#previewExternal').addEventListener('click', previewExternalMaterials);
+$('#question').addEventListener('input', () => { externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; });
 $('#researchForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const question = $('#question').value.trim();
@@ -137,10 +163,15 @@ $('#researchForm').addEventListener('submit', async (event) => {
   const button = event.submitter;
   button.disabled = true; button.textContent = '研究中…';
   try {
+    if ($('#externalAllowed').checked && externalManifestQuestion !== question) {
+      await previewExternalMaterials();
+      alert('请先核对拟外发材料清单，再次点击开始研究');
+      return;
+    }
     const lawName = $('#lawName').value.trim();
     const lawDate = $('#lawDate').value;
     const lawArticle = $('#lawArticle').value.trim();
-    const result = await api('/api/research', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null, external_allowed: $('#externalAllowed').checked, external_confirmed: $('#externalConfirmed').checked, ...(lawName && lawDate ? {law_name: lawName, law_date: lawDate, law_article: lawArticle || null} : {})}) });
+    const result = await api('/api/research', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null, external_allowed: $('#externalAllowed').checked, external_confirmed: $('#externalConfirmed').checked, ...(externalManifestQuestion === question ? {external_material_ids: externalManifestMaterials.map(item => item.passage_id).filter(Boolean)} : {}), ...(lawName && lawDate ? {law_name: lawName, law_date: lawDate, law_article: lawArticle || null} : {})}) });
     showTask(result.task); await loadHistory();
   } catch (error) { $('#researchResult').hidden = false; $('#researchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; } finally { button.disabled = false; button.textContent = '开始研究'; }
 });

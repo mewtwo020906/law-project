@@ -22,10 +22,14 @@ from server import ApiHandler, LocalServer  # noqa: E402
 
 
 class FakeProvider:
+    def __init__(self) -> None:
+        self.last_messages = []
+
     def status(self) -> dict:
         return {"configured": False, "provider": "测试", "model": None}
 
     def chat(self, messages: list[dict], *, max_tokens: int = 1200) -> str:
+        self.last_messages = messages
         return "外部模型答复"
 
 
@@ -93,6 +97,44 @@ class WorkbenchApiTests(unittest.TestCase):
         status, _, payload = self.call("POST", "/api/research", {"question": "测试", "external_allowed": True})
         self.assertEqual(status, 400)
         self.assertIn("确认", payload["error"])
+
+    def test_external_manifest_is_case_scoped_and_persisted(self) -> None:
+        status, _, payload = self.call("POST", "/api/cases", {"name": "甲案"})
+        self.assertEqual(status, 201)
+        case_id = payload["case"]["id"]
+        self.call("POST", "/api/import", {
+            "case_id": case_id, "visibility": "private",
+            "files": [{"filename": "private.txt", "content": "标题：甲案材料\n正文：ALPHA_EXTERNAL_ONLY 与甲案金额100000元。"}],
+        })
+        status, _, preview = self.call("POST", "/api/research/preview", {
+            "question": "ALPHA_EXTERNAL_ONLY", "case_id": case_id,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(len(preview["materials"]), 1)
+        material = preview["materials"][0]
+        self.assertEqual(material["case_id"], case_id)
+        self.assertEqual(material["visibility"], "private")
+        self.assertIn("ALPHA_EXTERNAL_ONLY", material["excerpt"])
+        status, _, payload = self.call("POST", "/api/research", {
+            "question": "ALPHA_EXTERNAL_ONLY", "case_id": case_id,
+            "external_allowed": True, "external_confirmed": True,
+        })
+        self.assertEqual(status, 200)
+        task = payload["task"]
+        self.assertEqual(task["external_materials"][0]["case_id"], case_id)
+        self.assertIn("ALPHA_EXTERNAL_ONLY", self.httpd.provider.last_messages[-1]["content"])
+
+    def test_external_send_rejects_empty_manifest_when_materials_match(self) -> None:
+        self.call("POST", "/api/import", {
+            "visibility": "public",
+            "files": [{"filename": "preview.txt", "content": "标题：预览材料\n正文：PREVIEW_REQUIRED_TOKEN。"}],
+        })
+        status, _, payload = self.call("POST", "/api/research", {
+            "question": "PREVIEW_REQUIRED_TOKEN", "external_allowed": True,
+            "external_confirmed": True, "external_material_ids": [],
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("预览", payload["error"])
 
     def test_external_failure_marks_task_blocked(self) -> None:
         self.httpd.provider = FailingProvider()

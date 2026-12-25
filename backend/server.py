@@ -59,6 +59,33 @@ def _research_answer(question: str, result: dict) -> str:
     return "\n".join(lines)
 
 
+def _external_material_manifest(citations: list[dict], *, case_id: str | None = None,
+                                limit: int = 8) -> list[dict]:
+    """Return the exact local passages that may be sent to an external model.
+
+    The manifest deliberately contains source identity and a short excerpt so
+    the user can review the scope before confirming external transmission.
+    It is built from the already case-scoped search result and never performs a
+    second unscoped query.
+    """
+    manifest = []
+    for index, citation in enumerate(citations[:limit], 1):
+        manifest.append({
+            "index": index,
+            "title": citation.get("title", "未命名资料"),
+            "location": citation.get("location", "位置待补"),
+            "source": citation.get("source") or citation.get("url") or "本地资料",
+            "url": citation.get("url") or "",
+            "excerpt": citation.get("text", ""),
+            "document_id": citation.get("document_id", ""),
+            "passage_id": citation.get("passage_id", ""),
+            "visibility": citation.get("visibility", "public"),
+            "case_id": citation.get("case_id"),
+            "verification": citation.get("verification") or "待核实：请回读保存的原文版本",
+        })
+    return manifest
+
+
 class ApiHandler(BaseHTTPRequestHandler):
     server_version = "CrossPlatformWorkbench/0.4"
 
@@ -132,7 +159,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "service": "backend", "project": "cross-platform-workbench",
                                  "law_read_only": True, "project_root": str(PROJECT_ROOT),
                                  "provider": self.app.provider.status(), "api_version": VERSION,
-                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "official_historical_sources", "case_import", "scholar_mode", "docx_export"]})
+                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "official_historical_sources", "case_import", "scholar_mode", "docx_export", "external_material_manifest"]})
                 return
             if route == "/api/cases":
                 self._json(200, {"ok": True, "cases": self.app.storage.list_cases()})
@@ -273,6 +300,21 @@ class ApiHandler(BaseHTTPRequestHandler):
                     raise ValueError("query_required")
                 self._json(200, {"ok": True, **self.app.storage.search(query, case_id=data.get("case_id"), limit=data.get("limit", 10))})
                 return
+            if route == "/api/research/preview":
+                question = data.get("question")
+                if not isinstance(question, str) or not question.strip():
+                    raise ValueError("question_required")
+                case_id = data.get("case_id")
+                result = self.app.storage.search(question.strip(), case_id=case_id, limit=10)
+                citations = [{"title": h["title"], "text": h["text"], "location": h["location"],
+                              "source": h.get("source"), "url": h.get("url"),
+                              "document_id": h["document_id"], "passage_id": h["passage_id"],
+                              "visibility": h.get("visibility"), "case_id": h.get("case_id"),
+                              "verification": h.get("verification") or "待核实：请回读保存的原文版本"}
+                             for h in result.get("hits", [])]
+                self._json(200, {"ok": True, "materials": _external_material_manifest(citations, case_id=case_id),
+                                 "case_id": case_id, "query": question.strip()})
+                return
             if route == "/api/law-sources/query":
                 self._json(200, {"ok": True, "source": self.app.official_sources.query(
                     data.get("law_name", data.get("law")), data.get("on_date", data.get("date")), data.get("article"))})
@@ -287,17 +329,24 @@ class ApiHandler(BaseHTTPRequestHandler):
                 external_allowed, external_confirmed = bool(data.get("external_allowed", False)), bool(data.get("external_confirmed", False))
                 if external_allowed and not external_confirmed:
                     raise ValueError("开启外发前必须确认接收方、用途和材料范围")
+                case_id = data.get("case_id")
                 selected_steps = research_steps(question.strip())
-                task = self.app.storage.create_task(question.strip(), case_id=data.get("case_id"), external_allowed=external_allowed, external_confirmed=external_confirmed, steps=selected_steps)
-                result = self.app.storage.search(question, case_id=data.get("case_id"), limit=10)
-                citations = [{"title": h["title"], "text": h["text"], "location": h["location"], "source": h.get("source"), "url": h.get("url"), "document_id": h["document_id"], "version_id": h["version_id"], "passage_id": h["passage_id"], "case_record_id": h.get("case_record_id"), "case_number": h.get("case_number"), "court": h.get("court"), "judgment_date": h.get("judgment_date"), "body_status": h.get("body_status"), "verification": h.get("verification") or "待核实：请回读保存的原文版本"} for h in result.get("hits", [])]
+                result = self.app.storage.search(question, case_id=case_id, limit=10)
+                citations = [{"title": h["title"], "text": h["text"], "location": h["location"], "source": h.get("source"), "url": h.get("url"), "document_id": h["document_id"], "version_id": h["version_id"], "passage_id": h["passage_id"], "case_record_id": h.get("case_record_id"), "case_number": h.get("case_number"), "court": h.get("court"), "judgment_date": h.get("judgment_date"), "body_status": h.get("body_status"), "visibility": h.get("visibility"), "case_id": h.get("case_id"), "verification": h.get("verification") or "待核实：请回读保存的原文版本"} for h in result.get("hits", [])]
+                external_materials = _external_material_manifest(citations, case_id=case_id) if external_allowed else []
+                preview_ids = data.get("external_material_ids")
+                if external_allowed and isinstance(preview_ids, list):
+                    actual_ids = [item.get("passage_id") for item in external_materials]
+                    if [str(value) for value in preview_ids] != [str(value) for value in actual_ids]:
+                        raise ValueError("预览后的外发材料已变化，请重新生成清单")
+                task = self.app.storage.create_task(question.strip(), case_id=case_id, external_allowed=external_allowed, external_confirmed=external_confirmed, steps=selected_steps, external_materials=external_materials)
                 cards = self.app.storage.match_cards(question) if hasattr(self.app.storage, "match_cards") else []
                 law_source = None
                 if data.get("law_name") and data.get("law_date"):
                     law_source = self.app.official_sources.query(data["law_name"], data["law_date"], data.get("law_article"))
-                steps, answer, flow_status = execute_research_flow(question.strip(), result, case_id=data.get("case_id"), cards=cards, law_source=law_source)
+                steps, answer, flow_status = execute_research_flow(question.strip(), result, case_id=case_id, cards=cards, law_source=law_source)
                 if external_allowed and external_confirmed:
-                    context = "\n".join(c["text"] for c in citations[:8])
+                    context = "\n".join(item["excerpt"] for item in external_materials)
                     try:
                         answer = self.app.provider.chat([{"role": "system", "content": "你是法律研究助手，只能基于提供的本地材料回答，明确标注待核实内容。"}, {"role": "user", "content": f"问题：{question}\n本地材料：\n{context}"}], max_tokens=1600)
                     except ProviderNotConfigured as error:
@@ -306,9 +355,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                                 step["status"] = "blocked"
                                 step["reason"] = "外部模型服务不可用"
                         self.app.storage.finish_task(task["id"], answer="", citations=citations,
-                                                     status="blocked", error=str(error), steps=steps)
+                                                     status="blocked", error=str(error), steps=steps,
+                                                     external_materials=external_materials)
                         raise
-                finished = self.app.storage.finish_task(task["id"], answer=answer, citations=citations, status=flow_status, steps=steps)
+                finished = self.app.storage.finish_task(task["id"], answer=answer, citations=citations,
+                                                       status=flow_status, steps=steps,
+                                                       external_materials=external_materials)
                 self._json(200, {"ok": True, "task": finished, "search": result})
                 return
             if route == "/api/cards":

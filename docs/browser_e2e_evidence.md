@@ -1,6 +1,6 @@
 # 浏览器端到端测试证据
 
-本文件记录需求文档中官方历史法源、案例导入、限定学者模式、完整研究流程、Word 导出和案件隔离的浏览器联调结果。测试使用真实前端页面、真实本地 HTTP 后端和浏览器文件选择器。
+本文件记录需求文档中官方历史法源、案例导入、限定学者模式、完整研究流程、Word 报告章节、外发材料清单和案件隔离的浏览器联调结果。测试使用真实前端页面、真实本地 HTTP 后端和浏览器文件选择器。
 
 ## 执行环境
 
@@ -10,8 +10,9 @@
 - 前端  `frontend/index.html`、`frontend/app.js`、`frontend/style.css`
 - 后端  `LocalServer`，随机本地端口，临时 SQLite 数据库
 - 浏览器测试命令  `python -m unittest tests.test_browser_e2e -v`
+- macOS 原生联调命令  `python -m unittest tests.test_macos_chrome_e2e -v`
 - HTTP 串联测试命令  `python -m unittest tests.test_e2e_features -v`
-- 本轮完整结果  59 项测试通过，浏览器测试 4 项，平台兼容性测试 3 项
+- 本轮完整结果  64 项测试发现，63 项通过，1 项因当前 Windows 环境跳过，浏览器测试 5 项，平台兼容性测试 3 项
 
 ## 实际操作和结果
 
@@ -29,9 +30,11 @@
 | 学者 PDF 导入 | 通过浏览器文件选择器上传两页 PDF，第二页包含 `proportionality`，导入后限定检索 | 显示识别 2 段，检索结果显示 `proportionality` 和 `第2页` 定位 | 通过 |
 | 刷新后状态 | 刷新浏览器页面，再加载案例记录和学者著作列表 | 案例标题和两本著作仍从后端重新加载 | 通过 |
 | 完整研究流程 | 导入三段研究材料，填写含日期的复杂研究问题，保持外发关闭并提交 | 页面显示 S00–S09、逐项状态、S04 历史法源完成、3 条引用回查和研究草稿，请求体确认 `external_allowed=false` | 通过 |
-| Word 导出 | 点击研究结果中的“下载 Word”并读取下载的 DOCX | 文件可下载，`word/document.xml` 含三段研究材料、`第1段`至`第3段`定位、“待核实”和“来源与原文定位” | 通过 |
+| Word 报告章节和导出 | 点击研究结果中的“下载 Word”并读取下载的 DOCX | 文件可下载，报告按顺序包含研究问题、关键事实与证据、法源或资料、正反分析、初步判断、待核实与证据缺口、来源与原文定位，且含三段材料定位 | 通过 |
 | 历史任务回查 | 刷新页面后从历史任务打开研究结果 | 研究步骤和引用回查重新显示 | 通过 |
 | 案件隔离 | 建立案件甲和案件乙，分别导入不同姓名、金额及 `ALPHA_ONLY_TOKEN` / `BETA_ONLY_TOKEN` 私人材料并切换检索、历史任务和导出 | 当前案件只显示自己的资料和历史任务，另一案件姓名、金额和独有词均无命中，甲案回答和 Word 不含乙案内容 | 通过 |
+| 外发材料清单 | 在案件甲填写问题并开启外发，点击“预览拟外发材料” | 清单只显示案件甲的 1 条私人材料、标题、位置、摘要和金额，不出现案件乙资料 | 通过 |
+| macOS Chrome 原生 smoke | 在 macOS 执行 `python -m unittest tests.test_macos_chrome_e2e -v`，由 `platform/launch.py` 启动分离前后端并打开本机 Google Chrome | 测试会验证后端状态和前端 `backend` 参数。当前 Windows 环境安全跳过，未宣称原生 macOS 通过 | 待 macOS 环境执行 |
 
 ## 端到端 HTTP 证据
 
@@ -41,6 +44,8 @@
 
 浏览器测试会从 Windows 常见 Chrome 或 Edge 路径、macOS 的 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` 路径，以及常见 Linux 路径启动浏览器。前端使用相对静态资源路径和 URL 参数传入后端地址，未绑定 Windows 专属路径。启动器会对后端 URL 做编码，macOS Chrome 可直接使用同一启动命令。当前执行环境为 Windows，因此 macOS Chrome 需要在对应系统上按同一命令再次运行以获得原生运行证据。
 
+`tests/test_macos_chrome_e2e.py` 会在 macOS 上设置临时 SQLite 路径，通过 `platform/launch.py` 启动真实分离的后端和静态前端，再使用本机 Chrome 应用打开页面并检查“后端已连接”。当前 Windows 执行结果为安全跳过，未将路径兼容性检查计作 macOS 原生运行证据。
+
 ## 未通过项
 
-本次运行没有未通过项。没有安装 Playwright 或没有可用 Chrome/Edge 的环境会跳过可选浏览器测试，后端和 HTTP 端到端测试仍可运行。
+本次运行没有失败项。macOS 原生 smoke test 因当前操作系统为 Windows 跳过。没有安装 Playwright 或没有可用 Chrome/Edge 的环境会跳过可选浏览器测试，后端和 HTTP 端到端测试仍可运行。

@@ -1,0 +1,95 @@
+"""Native macOS Chrome smoke test for the separated launcher.
+
+This test is intentionally skipped on other operating systems.  On macOS it
+starts the same backend and static frontend used by ``platform/launch.py`` and
+opens the result with the installed Google Chrome application.  The test does
+not download a browser or claim native evidence when Chrome is unavailable.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import unittest
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parents[1]
+PLATFORM = ROOT / "platform"
+if str(PLATFORM) not in sys.path:
+    sys.path.insert(0, str(PLATFORM))
+
+try:
+    from playwright.sync_api import sync_playwright, expect
+except ImportError:  # pragma: no cover - optional browser dependency
+    sync_playwright = None
+    expect = None
+
+import launch  # noqa: E402
+
+
+MACOS_CHROME_PATHS = (
+    Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+)
+MACOS_CHROME_PATH = next((path for path in MACOS_CHROME_PATHS if path.is_file()), None)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@unittest.skipUnless(
+    sys.platform == "darwin" and sync_playwright is not None and MACOS_CHROME_PATH is not None,
+    "requires macOS, Playwright, and an installed native Chrome executable",
+)
+class MacOSChromeNativeEndToEndTests(unittest.TestCase):
+    def test_native_chrome_loads_separated_launcher(self) -> None:
+        backend_port = _free_port()
+        frontend_port = _free_port()
+        while frontend_port == backend_port:
+            frontend_port = _free_port()
+        backend_url = f"http://127.0.0.1:{backend_port}"
+        processes = []
+        with tempfile.TemporaryDirectory(prefix="workbench-macos-e2e-") as directory:
+            environment = os.environ.copy()
+            environment["WORKBENCH_DB_PATH"] = str(Path(directory) / "macos-browser.sqlite")
+            previous_environment = os.environ.copy()
+            os.environ.update(environment)
+            try:
+                python = sys.executable
+                processes.append(launch._start_backend(python, backend_port, None, None))
+                health = launch._wait(f"{backend_url}/api/health", processes)
+                self.assertTrue(health.get("ok"))
+                processes.append(launch._start_frontend(python, frontend_port))
+                launch._wait(f"http://127.0.0.1:{frontend_port}/", processes, json_response=False)
+
+                playwright = sync_playwright().start()
+                try:
+                    browser = playwright.chromium.launch(
+                        headless=True,
+                        executable_path=str(MACOS_CHROME_PATH),
+                        args=["--disable-gpu"],
+                    )
+                    try:
+                        page = browser.new_page(viewport={"width": 1280, "height": 1600})
+                        url = f"http://127.0.0.1:{frontend_port}/index.html?backend={quote(backend_url, safe='')}"
+                        page.goto(url, wait_until="networkidle")
+                        expect(page.locator("#status")).to_have_text("后端已连接", timeout=8_000)
+                        self.assertIn("backend=", page.url)
+                    finally:
+                        browser.close()
+                finally:
+                    playwright.stop()
+            finally:
+                os.environ.clear()
+                os.environ.update(previous_environment)
+                launch._stop(processes)
+
+
+if __name__ == "__main__":
+    unittest.main()

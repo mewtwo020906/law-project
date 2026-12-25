@@ -347,6 +347,12 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.assertIn("待核实", document_xml)
         for location in ("第1段", "第2段", "第3段"):
             self.assertIn(location, document_xml)
+        report_headings = (
+            "研究问题", "关键事实与证据", "法源或资料", "正反分析",
+            "初步判断", "待核实与证据缺口", "来源与原文定位",
+        )
+        heading_positions = [document_xml.index(heading) for heading in report_headings]
+        self.assertEqual(heading_positions, sorted(heading_positions))
 
         self.page.reload(wait_until="networkidle")
         expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
@@ -417,6 +423,34 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.assertNotIn("BETA_NAME", document_xml)
         self.assertNotIn("900000元", document_xml)
 
+    def test_browser_external_manifest_is_case_scoped(self) -> None:
+        self._create_case("案件甲")
+        self._import_private_case_material(
+            "external-a.txt", "甲案外发资料",
+            "当事人：ALPHA_EXTERNAL_NAME；金额：人民币100000元；ALPHA_EXTERNAL_BROWSER_ONLY。",
+        )
+        self._create_case("案件乙")
+        self._import_private_case_material(
+            "external-b.txt", "乙案外发资料",
+            "当事人：BETA_EXTERNAL_NAME；金额：人民币900000元；BETA_EXTERNAL_BROWSER_ONLY。",
+        )
+        self.page.locator("#caseSelect").select_option(label="案件甲")
+        self.page.locator("#question").fill("ALPHA_EXTERNAL_BROWSER_ONLY")
+        self.page.locator("#externalAllowed").check()
+        with self.page.expect_response(lambda response: "/api/research/preview" in response.url and response.request.method == "POST"):
+            self.page.locator("#previewExternal").click()
+        manifest = self.page.locator("#externalManifest")
+        expect(manifest).to_contain_text("本次拟发送 1 条材料", timeout=8_000)
+        expect(manifest).to_contain_text("甲案外发资料")
+        expect(manifest).to_contain_text("ALPHA_EXTERNAL_BROWSER_ONLY")
+        expect(manifest).to_contain_text("100000元")
+        self.assertNotIn("乙案外发资料", manifest.inner_text())
+        self.assertNotIn("BETA_EXTERNAL_BROWSER_ONLY", manifest.inner_text())
+        self.assertNotIn("900000元", manifest.inner_text())
+        expect(self.page.locator("#confirmWrap")).to_be_visible()
+        self.page.locator("#externalConfirmed").check()
+        self.page.locator("#caseSelect").select_option(label="案件乙")
+        expect(manifest).to_be_hidden()
 
 if __name__ == "__main__":
     unittest.main()

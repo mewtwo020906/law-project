@@ -45,6 +45,31 @@ class ExporterTests(unittest.TestCase):
             self.assertIn("第1段", xml)
             self.assertIn("待核实", xml)
 
+    def test_task_export_contains_stable_report_chapters(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "完整研究报告.docx"
+            export_docx({
+                "question": "请分析合同履行依据。",
+                "answer": "研究分析正文。",
+                "citations": [{
+                    "id": "1", "title": "合同材料", "source": "本地资料",
+                    "location": "第1段", "excerpt": "合同约定了履行期限。",
+                    "verification": "待核实：请回读保存的原文版本",
+                }],
+            }, path)
+            with zipfile.ZipFile(path) as archive:
+                xml = archive.read("word/document.xml").decode("utf-8")
+            headings = [
+                "研究问题", "关键事实与证据", "法源或资料", "正反分析",
+                "初步判断", "待核实与证据缺口", "来源与原文定位",
+            ]
+            for heading in headings:
+                self.assertIn(heading, xml)
+            positions = [xml.index(heading) for heading in headings]
+            self.assertEqual(positions, sorted(positions))
+            self.assertIn("待核实", xml)
+            self.assertIn("合同约定了履行期限", xml)
+
     def test_unsafe_filename_is_sanitised(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             result = export_docx({"title": "a:/bad*name?"}, Path(directory) / "out.docx")

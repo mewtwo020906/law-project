@@ -26,6 +26,9 @@ class ExportError(RuntimeError):
     pass
 
 
+REPORT_SECTION_ORDER = ("法源或资料", "正反分析", "研究分析")
+
+
 @dataclass(frozen=True)
 class Citation:
     citation_id: str
@@ -80,6 +83,39 @@ def _citations(value: object) -> list[Citation]:
     return [Citation.from_value(item, i) for i, item in enumerate(value, 1)]
 
 
+def _citation_summary(citations: list[Citation], *, empty: str) -> str:
+    """Build a traceable summary for a required report chapter.
+
+    Research tasks currently persist a single answer and a citation index.  A
+    Word draft still needs stable chapters, so the exporter derives these
+    summaries from the saved index and labels missing structure explicitly.
+    """
+    if not citations:
+        return empty
+    lines: list[str] = []
+    for citation in citations:
+        marker = f"[{citation.citation_id}]"
+        location = citation.location or "保存原文位置缺失"
+        excerpt = re.sub(r"\s+", " ", citation.excerpt).strip()
+        if not excerpt:
+            excerpt = "待核实：未保存原文摘录。"
+        lines.append(f"{marker} {citation.title}（{location}）\n{excerpt}")
+    return "\n".join(lines)
+
+
+def _has_heading(sections: list[dict], *names: str) -> bool:
+    return any(section.get("heading") in names for section in sections)
+
+
+def _ordered_sections(sections: list[dict]) -> list[dict]:
+    order = {heading: index for index, heading in enumerate(REPORT_SECTION_ORDER)}
+    return [
+        section for _index, section in sorted(
+            enumerate(sections), key=lambda item: (order.get(item[1].get("heading"), len(order)), item[0])
+        )
+    ]
+
+
 def normalise_report(report: dict | None = None, **kwargs) -> dict:
     """Normalise aliases used by task results into one export shape."""
     raw = dict(report or {})
@@ -112,14 +148,47 @@ def normalise_report(report: dict | None = None, **kwargs) -> dict:
     analysis = raw.get("analysis") or raw.get("body") or raw.get("answer") or ""
     if not output_sections and analysis:
         output_sections = [{"heading": "研究分析", "body": _text(analysis), "citations": all_citations}]
+    facts = _text(raw.get("facts") or raw.get("key_facts"))
+    if not facts:
+        facts = _citation_summary(
+            all_citations,
+            empty="待核实：当前任务没有单独的关键事实字段，请回读引用原文。",
+        )
+    if not _has_heading(output_sections, "法源或资料"):
+        output_sections.append({
+            "heading": "法源或资料",
+            "body": _citation_summary(
+                all_citations,
+                empty="待核实：当前任务没有可列示的法源或资料。",
+            ),
+            "citations": all_citations,
+        })
+    if not _has_heading(output_sections, "正反分析"):
+        output_sections.append({
+            "heading": "正反分析",
+            "body": (
+                "支持依据：已保存的引用材料见上文，并在文末来源表中回查。\n"
+                "反方意见与限制：待核实：当前任务没有独立的结构化反方意见，需人工补充和复核。"
+            ),
+            "citations": all_citations,
+        })
+    question = _text(raw.get("question") or raw.get("problem"))
+    if not question:
+        question = "待核实：未提供研究问题。"
+    conclusion = _text(raw.get("conclusion") or raw.get("preliminary_judgment"))
+    if not conclusion:
+        conclusion = "待核实：当前任务没有结构化初步判断，请依据引用逐段复核。"
+    pending = _text(raw.get("pending") or raw.get("pending_points") or raw.get("to_verify"))
+    if not pending:
+        pending = "待核实：请复核事实、证据、法源版本和反方意见。"
     return {
         "title": _text(raw.get("title") or "法律研究报告").strip() or "法律研究报告",
-        "question": _text(raw.get("question") or raw.get("problem")),
+        "question": question,
         "case_name": _text(raw.get("case_name") or raw.get("case")),
-        "facts": _text(raw.get("facts") or raw.get("key_facts")),
+        "facts": facts,
         "sections": output_sections,
-        "conclusion": _text(raw.get("conclusion") or raw.get("preliminary_judgment")),
-        "pending": _text(raw.get("pending") or raw.get("pending_points") or raw.get("to_verify")),
+        "conclusion": conclusion,
+        "pending": pending,
         "citations": all_citations,
         "card_name": _text(raw.get("card_name") or raw.get("writing_card")),
         "generated_at": _text(raw.get("generated_at") or datetime.now(timezone.utc).replace(microsecond=0).isoformat()),
@@ -190,7 +259,7 @@ def _write_python_docx(report: dict, path: Path) -> dict:
             doc.add_paragraph(line)
     if report["card_name"]:
         doc.add_paragraph("采用写法卡：" + report["card_name"])
-    for section in report["sections"]:
+    for section in _ordered_sections(report["sections"]):
         if section["heading"]:
             doc.add_heading(section["heading"], level=1)
         refs = section["citations"] or report["citations"]
@@ -244,7 +313,7 @@ def _write_minimal_docx(report: dict, path: Path) -> dict:
     if report["question"]: ps.extend([_xml_p("研究问题", True), _xml_p(report["question"])])
     if report["facts"]: ps.extend([_xml_p("关键事实与证据", True), *[_xml_p(x) for x in _lines(report["facts"])]] )
     if report["card_name"]: ps.append(_xml_p("采用写法卡：" + report["card_name"]))
-    for section in report["sections"]:
+    for section in _ordered_sections(report["sections"]):
         if section["heading"]: ps.append(_xml_p(section["heading"], True))
         ps.extend(_xml_p(x) for x in _body_lines(section["body"], section["citations"] or report["citations"]))
     for heading, key in (("初步判断", "conclusion"), ("待核实与证据缺口", "pending")):
