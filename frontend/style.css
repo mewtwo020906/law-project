@@ -96,3 +96,22 @@ footer { color: #75827e; font-size: 13px; margin-top: 24px; }
 .step-status.completed { background: #dff4e8; color: #176b59; }
 .step-status.skipped { background: #eef1ef; color: #6d7975; }
 .step-status.blocked { background: #fff0e5; color: #8e4b27; }
+
+.source-grid { margin-top: 20px; }
+.source-card { min-width: 0; }
+.source-form { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }
+.source-form input[type="date"], .source-form button { grid-column: 1 / -1; }
+.source-card .notice { margin-bottom: 0; }
+
+.scholar-card { margin-top: 20px; }
+.scholar-form { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }
+.scholar-form textarea, .scholar-form input[type="file"], .scholar-form button { grid-column: 1 / -1; }
+.scholar-search { border-top: 1px solid #e6eeea; display: grid; gap: 10px; margin-top: 18px; padding-top: 14px; }
+.scholar-search label { display: grid; gap: 5px; }
+.scholar-scope { margin: 0; }
+.scholar-books { display: grid; gap: 8px; margin: 12px 0; }
+.scholar-book { align-items: flex-start; background: #f8fbfa; border-radius: 8px; display: flex; gap: 8px; padding: 8px; }
+.scholar-book span { display: grid; gap: 3px; }
+.scholar-book small { color: #71817b; }
+@media (max-width: 760px) { .scholar-form { grid-template-columns: 1fr; } .scholar-form input, .scholar-form textarea, .scholar-form button { grid-column: auto; } }
+@media (max-width: 760px) { .source-form { grid-template-columns: 1fr; } .source-form input[type="date"], .source-form button { grid-column: auto; } }

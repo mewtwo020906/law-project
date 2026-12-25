@@ -41,6 +41,30 @@ async function loadDocuments() {
   const result = await api('/api/documents' + (caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''));
   $('#documents').innerHTML = result.documents?.length ? result.documents.map(doc => `<div class="document-row"><strong>${esc(doc.title)}</strong><span>${esc(doc.category || '未分类')} · ${esc(doc.visibility === 'private' ? '私人案件资料' : '公开资料')} · v${esc(doc.version_no)}</span></div>`).join('') : '<p class="muted">还没有已导入资料。</p>';
 }
+async function loadCaseRecords() {
+  try {
+    const result = await api('/api/case-records' + (caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''));
+    $('#caseRecords').innerHTML = result.records?.length ? result.records.map(record => `<div class="document-row"><strong>${esc(record.title)}</strong><span>${esc(record.case_number || '案号待补')} · ${esc(record.court || '法院待补')} · ${esc(record.judgment_date || '日期待补')} · ${esc(record.body_status)}</span></div>`).join('') : '<p class="muted">还没有案例记录。</p>';
+  } catch (error) { $('#caseRecords').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
+}
+async function loadLawVersion() {
+  const lawName = $('#lawName').value.trim(); const article = $('#lawArticle').value.trim(); const onDate = $('#lawDate').value;
+  if (!lawName || !onDate) return;
+  $('#lawResult').innerHTML = '<p class="muted">查询中…</p>';
+  try {
+    const result = await api('/api/law-sources/query', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({law_name: lawName, article, on_date: onDate}) });
+    const source = result.source || {};
+    $('#lawResult').innerHTML = source.status === 'matched' ? `<article class="hit"><div class="hit-head"><strong>${esc(source.law_name)} ${esc(source.article || '')} · ${esc(source.version_label)}</strong><span>施行：${esc(source.effective_from)}</span></div><p>${esc(source.text)}</p><small>${esc(source.source_name)} · ${esc(source.source_url)} · ${esc(source.source_status)}</small></article>` : `<p class="warning">${esc(source.message || source.status || '没有可核验版本')}</p>`;
+  } catch (error) { $('#lawResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
+}
+async function importCases(event) {
+  event.preventDefault(); const files = [...$('#caseFiles').files]; if (!files.length) return alert('请先选择案例文件');
+  const visibility = $('#caseVisibility').value; if (visibility === 'private' && !caseId()) return alert('私人案例需要先选择案件');
+  try {
+    const result = await api('/api/case-records/import', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({files: await Promise.all(files.map(readFile)), case_id: caseId() || null, visibility}) });
+    $('#caseImportResult').hidden = false; $('#caseImportResult').textContent = `导入 ${result.counts.imported || 0} 篇，重复 ${result.counts.duplicate || 0} 篇，待补 ${result.counts.pending || 0} 篇，失败 ${result.counts.failed || 0} 篇。`; await loadCaseRecords(); await loadDocuments();
+  } catch (error) { $('#caseImportResult').hidden = false; $('#caseImportResult').textContent = '案例导入失败：' + error.message; }
+}
 async function loadHistory() {
   try {
     const result = await api('/api/tasks' + (caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''));
@@ -60,7 +84,7 @@ function showTask(task) {
   const steps = task.steps || [];
   const stepMarkup = steps.length ? `<h3>研究流程</h3><ol class="step-list">${steps.map(step => `<li><strong>${esc(step.id)} ${esc(step.name)}</strong><span class="step-status ${esc(step.status)}">${esc(step.status)}</span><small>${esc(step.reason || '')}${step.writing_cards?.length ? ' · 写法卡：' + esc(step.writing_cards.join('、')) : ''}</small></li>`).join('')}</ol>` : '';
   $('#researchResult').hidden = false;
-  $('#researchResult').innerHTML = `<div class="result-head"><strong>${esc(task.status)}</strong><a class="button-link" href="${backend}/api/tasks/${encodeURIComponent(task.id)}/export${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}">下载 Word</a></div><pre>${esc(task.answer || '')}</pre>${stepMarkup}<h3>引用与原文回查</h3>${citations.length ? citations.map((c, i) => `<article class="citation"><strong>[${i + 1}] ${esc(c.title)} · ${esc(c.location)}</strong><p>${esc(c.text)}</p><small>${esc(c.url || c.source || '')} · ${esc(c.verification || '待核实')}</small></article>`).join('') : '<p class="muted">没有可靠命中。</p>'}`;
+  $('#researchResult').innerHTML = `<div class="result-head"><strong>${esc(task.status)}</strong><a class="button-link" href="${backend}/api/tasks/${encodeURIComponent(task.id)}/export${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}">下载 Word</a></div><pre>${esc(task.answer || '')}</pre>${stepMarkup}<h3>引用与原文回查</h3>${citations.length ? citations.map((c, i) => `<article class="citation"><strong>[${i + 1}] ${esc(c.title)} · ${esc(c.location)}</strong><p>${esc(c.text)}</p><small>${esc(c.url || c.source || '')} ${c.case_number ? '· ' + esc(c.case_number) : ''} ${c.court ? '· ' + esc(c.court) : ''} ${c.judgment_date ? '· ' + esc(c.judgment_date) : ''} · ${esc(c.verification || '待核实')}</small></article>`).join('') : '<p class="muted">没有可靠命中。</p>'}`;
 }
 async function readFile(file) {
   return new Promise((resolve, reject) => {
@@ -71,7 +95,7 @@ async function readFile(file) {
   });
 }
 $('#refresh').addEventListener('click', checkHealth);
-$('#caseSelect').addEventListener('change', () => { loadDocuments(); loadHistory(); $('#scopeHint').textContent = caseId() ? '当前检索公开资料和本案私人资料' : '当前只检索公开资料'; });
+$('#caseSelect').addEventListener('change', () => { loadDocuments(); loadCaseRecords(); loadHistory(); $('#scopeHint').textContent = caseId() ? '当前检索公开资料和本案私人资料' : '当前只检索公开资料'; });
 $('#newCase').addEventListener('click', async () => {
   const name = prompt('案件名称');
   if (!name?.trim()) return;
@@ -98,10 +122,12 @@ async function search() {
   $('#searchResult').innerHTML = '<p class="muted">检索中…</p>';
   try {
     const result = await api('/api/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({q, case_id: caseId() || null}) });
-    $('#searchResult').innerHTML = result.hits?.length ? result.hits.map(hit => `<article class="hit"><div class="hit-head"><strong>${esc(hit.title)}</strong><span>${esc(hit.location)} · ${esc(hit.category || '未分类')}</span></div><p>${esc(hit.text)}</p><small>${esc(hit.source || '')} ${hit.url ? '· ' + esc(hit.url) : ''}</small></article>`).join('') : '<p class="warning">未找到可靠命中。请补充资料或调整问题。</p>';
+    $('#searchResult').innerHTML = result.hits?.length ? result.hits.map(hit => `<article class="hit"><div class="hit-head"><strong>${esc(hit.title)}</strong><span>${esc(hit.location)} · ${esc(hit.category || '未分类')}</span></div><p>${esc(hit.text)}</p><small>${esc(hit.source || '')} ${hit.url ? '· ' + esc(hit.url) : ''} ${hit.case_number ? ' · ' + esc(hit.case_number) : ''} ${hit.court ? ' · ' + esc(hit.court) : ''} ${hit.judgment_date ? ' · ' + esc(hit.judgment_date) : ''} ${hit.verification ? ' · ' + esc(hit.verification) : ''}</small></article>`).join('') : '<p class="warning">未找到可靠命中。请补充资料或调整问题。</p>';
   } catch (error) { $('#searchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
 }
 $('#searchForm').addEventListener('submit', (event) => { event.preventDefault(); search(); });
+$('#lawForm').addEventListener('submit', (event) => { event.preventDefault(); loadLawVersion(); });
+$('#caseImportForm').addEventListener('submit', importCases);
 $('#externalAllowed').addEventListener('change', () => { $('#externalNotice').hidden = !$('#externalAllowed').checked; $('#confirmWrap').hidden = !$('#externalAllowed').checked; });
 $('#researchForm').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -116,6 +142,45 @@ $('#researchForm').addEventListener('submit', async (event) => {
   } catch (error) { $('#researchResult').hidden = false; $('#researchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; } finally { button.disabled = false; button.textContent = '开始研究'; }
 });
 $('#refreshHistory').addEventListener('click', loadHistory);
+async function readScholarFile() {
+  const file = $('#scholarFile').files[0];
+  if (!file) return null;
+  return await readFile(file);
+}
+async function loadScholarBooks() {
+  const scholar = $('#scholarName').value.trim();
+  if (!scholar) { $('#scholarBooks').innerHTML = '<p class="muted">请先填写学者姓名。</p>'; return; }
+  try {
+    const result = await api('/api/scholars/books?scholar=' + encodeURIComponent(scholar));
+    $('#scholarBooks').innerHTML = result.books?.length ? result.books.map(book => `<label class="scholar-book"><input type="checkbox" value="${esc(book.id)}"><span><strong>${esc(book.title)}</strong><small>${esc(book.edition || '未注明版次')} · ${esc(book.version || '未注明版本')} · ${esc(book.source || book.filename)}</small></span></label>`).join('') : '<p class="muted">该学者还没有已导入著作。</p>';
+  } catch (error) { $('#scholarBooks').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
+}
+$('#scholarName').addEventListener('change', loadScholarBooks);
+$('#refreshScholarBooks').addEventListener('click', loadScholarBooks);
+$('#scholarImportForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const resultNode = $('#scholarImportResult');
+  resultNode.hidden = false; resultNode.textContent = '正在解析著作…';
+  try {
+    const file = await readScholarFile();
+    const payload = { scholar: $('#scholarName').value.trim(), title: $('#scholarTitle').value.trim(), edition: $('#scholarEdition').value.trim(), version: $('#scholarVersion').value.trim(), source: $('#scholarSource').value.trim(), content_kind: $('#scholarKind').value };
+    if (file) { payload.filename = file.filename; payload.content_base64 = file.content_base64; } else { payload.filename = 'scholar.txt'; payload.content = $('#scholarContent').value; }
+    const result = await api('/api/scholars/import', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    resultNode.textContent = result.book?.status === 'duplicate' ? '该著作版本已导入，未重复保存。' : `已导入 ${result.book?.title || payload.title}，识别 ${result.book?.passage_count || 0} 段。`;
+    $('#scholarContent').value = ''; $('#scholarFile').value = ''; await loadScholarBooks();
+  } catch (error) { resultNode.textContent = '导入失败：' + error.message; }
+});
+$('#scholarSearchButton').addEventListener('click', async () => {
+  const scholar = $('#scholarName').value.trim();
+  const queryText = $('#scholarQuery').value.trim();
+  const bookIds = [...document.querySelectorAll('#scholarBooks input[type="checkbox"]:checked')].map(node => node.value);
+  if (!scholar || !queryText || !bookIds.length) return alert('请填写学者、问题并至少勾选一本著作');
+  $('#scholarResult').innerHTML = '<p class="muted">检索中…</p>';
+  try {
+    const result = await api('/api/scholars/search', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ scholar, query: queryText, book_ids: bookIds, content_kind: $('#scholarSearchKind').value || null }) });
+    $('#scholarResult').innerHTML = result.hits?.length ? result.hits.map(hit => `<article class="hit"><div class="hit-head"><strong>${esc(hit.title)} · ${esc(hit.content_kind)}</strong><span>${esc(hit.location)} · ${esc(hit.edition || '')} ${esc(hit.version || '')}</span></div><p>${esc(hit.text)}</p><small>${esc(hit.scholar)} · ${esc(hit.source || '')} · ${esc(hit.verification || '待核实')}</small></article>`).join('') : `<p class="warning">${esc(result.reason || '没有找到直接依据')}</p>`;
+  } catch (error) { $('#scholarResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
+});
 async function downloadBackup() {
   const includePrivate = $('#backupPrivate').checked;
   if (includePrivate && !caseId()) return alert('备份私人资料前请先选择案件');
@@ -137,7 +202,7 @@ async function restoreBackup() {
   try {
     const backup = JSON.parse(await file.text());
     const result = await api('/api/restore', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ backup, include_private: includePrivate, case_ids: includePrivate ? [caseId()] : [] }) });
-    $('#backupResult').hidden = false; $('#backupResult').textContent = `恢复完成。新增资料 ${result.counts.documents_added || 0} 篇，版本 ${result.counts.versions_added || 0} 个，写法卡 ${result.counts.cards_added || 0} 张。跳过私人资料 ${result.counts.private_skipped || 0} 篇。`;
+    $('#backupResult').hidden = false; $('#backupResult').textContent = `恢复完成。新增资料 ${result.counts.documents_added || 0} 篇，版本 ${result.counts.versions_added || 0} 个，写法卡 ${result.counts.cards_added || 0} 张，学者著作 ${result.counts.scholar_books_added || 0} 部。跳过私人资料 ${result.counts.private_skipped || 0} 篇。`;
     await loadDocuments(); await loadCards(); await loadHistory();
   } catch (error) { $('#backupResult').hidden = false; $('#backupResult').textContent = '恢复失败：' + error.message; }
 }
@@ -172,5 +237,5 @@ $('#cardForm').addEventListener('submit', async (event) => {
   } catch (error) { alert(error.message); }
 });
 (async function init() {
-  try { await checkHealth(); await loadCases(); await loadDocuments(); await loadHistory(); await loadCards(); } catch (error) { setStatus('初始化失败', 'error', error.message); }
+  try { await checkHealth(); await loadCases(); await loadDocuments(); await loadCaseRecords(); await loadHistory(); await loadCards(); } catch (error) { setStatus('初始化失败', 'error', error.message); }
 })();

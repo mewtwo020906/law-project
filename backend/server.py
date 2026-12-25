@@ -16,14 +16,18 @@ try:
     from .model_provider import ModelProvider, ProviderNotConfigured
     from .storage import Storage
     from .research_flow import execute as execute_research_flow, new_steps as research_steps
+    from .scholar_mode import ScholarMode
+    from .official_sources import OfficialSourceAdapter
 except ImportError:
     from exporter import export_docx
     from model_provider import ModelProvider, ProviderNotConfigured
     from storage import Storage
     from research_flow import execute as execute_research_flow, new_steps as research_steps
+    from scholar_mode import ScholarMode
+    from official_sources import OfficialSourceAdapter
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -34,6 +38,8 @@ class LocalServer(ThreadingHTTPServer):
         super().__init__(server_address, RequestHandlerClass, bind_and_activate)
         self.provider = ModelProvider()
         self.storage = Storage(db_path)
+        self.scholars = ScholarMode(self.storage)
+        self.official_sources = OfficialSourceAdapter(self.storage)
 
     def server_close(self) -> None:
         try:
@@ -54,7 +60,7 @@ def _research_answer(question: str, result: dict) -> str:
 
 
 class ApiHandler(BaseHTTPRequestHandler):
-    server_version = "CrossPlatformWorkbench/0.2"
+    server_version = "CrossPlatformWorkbench/0.4"
 
     def log_message(self, *_args) -> None:
         return
@@ -126,13 +132,31 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "service": "backend", "project": "cross-platform-workbench",
                                  "law_read_only": True, "project_root": str(PROJECT_ROOT),
                                  "provider": self.app.provider.status(), "api_version": VERSION,
-                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "docx_export"]})
+                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "official_historical_sources", "case_import", "scholar_mode", "docx_export"]})
                 return
             if route == "/api/cases":
                 self._json(200, {"ok": True, "cases": self.app.storage.list_cases()})
                 return
+            if route == "/api/scholars":
+                self._json(200, {"ok": True, "scholars": self.app.scholars.list_scholars()})
+                return
+            if route == "/api/scholars/books":
+                self._json(200, {"ok": True, "books": self.app.scholars.list_books(params.get("scholar", [None])[0])})
+                return
             if route == "/api/documents":
                 self._json(200, {"ok": True, "documents": self.app.storage.list_documents(params.get("case_id", [None])[0])})
+                return
+            if route == "/api/law-sources/status":
+                self._json(200, {"ok": True, "official_source": self.app.official_sources.status()})
+                return
+            if route == "/api/law-sources":
+                law_name = params.get("law_name", params.get("law", [""]))[0]
+                on_date = params.get("on_date", params.get("date", [""]))[0]
+                article = params.get("article", [None])[0]
+                self._json(200, {"ok": True, "source": self.app.official_sources.query(law_name, on_date, article)})
+                return
+            if route == "/api/case-records":
+                self._json(200, {"ok": True, "records": self.app.storage.list_case_records(params.get("case_id", [None])[0])})
                 return
             if route == "/api/search":
                 query = params.get("q", params.get("query", [""]))[0]
@@ -204,6 +228,14 @@ class ApiHandler(BaseHTTPRequestHandler):
             if route == "/api/cases":
                 self._json(201, {"ok": True, "case": self.app.storage.create_case(data.get("name", ""), data.get("id"))})
                 return
+            if route == "/api/scholars/import":
+                result = self.app.scholars.import_book(**data)
+                self._json(200, {"ok": True, "book": result})
+                return
+            if route == "/api/scholars/search":
+                result = self.app.scholars.search(scholar=data.get("scholar", ""), query=data.get("query", ""), book_ids=data.get("book_ids"), content_kind=data.get("content_kind"), limit=data.get("limit", 10))
+                self._json(200, {"ok": True, **result})
+                return
             if route == "/api/import":
                 files = data.get("files")
                 if not isinstance(files, list) or not files:
@@ -221,11 +253,32 @@ class ApiHandler(BaseHTTPRequestHandler):
                 counts = {key: sum(1 for item in items if item.get("status") == key) for key in ("imported", "versioned", "duplicate", "failed")}
                 self._json(200, {"ok": True, "counts": counts, "items": items})
                 return
+            if route == "/api/case-records/import":
+                files = data.get("files")
+                if not isinstance(files, list) or not files:
+                    raise ValueError("files_required")
+                case_id, visibility = data.get("case_id"), data.get("visibility", "public")
+                items = []
+                for item in files:
+                    try:
+                        items.append(self.app.storage.import_case_payload(item, case_id=case_id, visibility=visibility))
+                    except (ValueError, OSError) as error:
+                        items.append({"status": "failed", "filename": item.get("filename") if isinstance(item, dict) else None, "reason": str(error)})
+                counts = {key: sum(1 for item in items if item.get("status") == key) for key in ("imported", "versioned", "duplicate", "pending", "failed")}
+                self._json(200, {"ok": True, "counts": counts, "items": items})
+                return
             if route == "/api/search":
                 query = data.get("q", data.get("query", ""))
                 if not isinstance(query, str) or not query.strip():
                     raise ValueError("query_required")
                 self._json(200, {"ok": True, **self.app.storage.search(query, case_id=data.get("case_id"), limit=data.get("limit", 10))})
+                return
+            if route == "/api/law-sources/query":
+                self._json(200, {"ok": True, "source": self.app.official_sources.query(
+                    data.get("law_name", data.get("law")), data.get("on_date", data.get("date")), data.get("article"))})
+                return
+            if route == "/api/law-sources/register":
+                self._json(201, {"ok": True, "source": self.app.official_sources.register_version(data)})
                 return
             if route == "/api/research":
                 question = data.get("question")
@@ -237,9 +290,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 selected_steps = research_steps(question.strip())
                 task = self.app.storage.create_task(question.strip(), case_id=data.get("case_id"), external_allowed=external_allowed, external_confirmed=external_confirmed, steps=selected_steps)
                 result = self.app.storage.search(question, case_id=data.get("case_id"), limit=10)
-                citations = [{"title": h["title"], "text": h["text"], "location": h["location"], "source": h.get("source"), "url": h.get("url"), "document_id": h["document_id"], "version_id": h["version_id"], "passage_id": h["passage_id"], "verification": "待核实：请回读保存的原文版本"} for h in result.get("hits", [])]
+                citations = [{"title": h["title"], "text": h["text"], "location": h["location"], "source": h.get("source"), "url": h.get("url"), "document_id": h["document_id"], "version_id": h["version_id"], "passage_id": h["passage_id"], "case_record_id": h.get("case_record_id"), "case_number": h.get("case_number"), "court": h.get("court"), "judgment_date": h.get("judgment_date"), "body_status": h.get("body_status"), "verification": h.get("verification") or "待核实：请回读保存的原文版本"} for h in result.get("hits", [])]
                 cards = self.app.storage.match_cards(question) if hasattr(self.app.storage, "match_cards") else []
-                steps, answer, flow_status = execute_research_flow(question.strip(), result, case_id=data.get("case_id"), cards=cards)
+                law_source = None
+                if data.get("law_name") and data.get("law_date"):
+                    law_source = self.app.official_sources.query(data["law_name"], data["law_date"], data.get("law_article"))
+                steps, answer, flow_status = execute_research_flow(question.strip(), result, case_id=data.get("case_id"), cards=cards, law_source=law_source)
                 if external_allowed and external_confirmed:
                     context = "\n".join(c["text"] for c in citations[:8])
                     try:

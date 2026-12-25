@@ -55,6 +55,35 @@
 
     <section class="card writing-card"><div class="section-title"><div><h2>写法卡</h2><p>保存经确认的通用结构、证据组织和论证步骤。卡片不保存私人案件事实。</p></div><button id="refreshCards" type="button" class="ghost">刷新卡片</button></div><form id="cardForm" class="card-form"><input id="cardName" placeholder="卡片名称" required><input id="cardDoc" placeholder="适用文书，例如研究报告"><input id="cardIssues" placeholder="适用争点，用逗号分隔"><textarea id="cardContent" rows="3" placeholder="通用结构和论证说明" required></textarea><input id="cardSteps" placeholder="步骤，用逗号分隔"><input id="cardForbidden" placeholder="禁用情形，用逗号分隔"><input id="cardSource" placeholder="范文或确认来源"><label><input id="cardConfirmed" type="checkbox"> 我已确认此卡片不含私人案件事实</label><button type="submit">保存写法卡</button></form><div id="cards"></div></section>
 
+    <div class="grid source-grid">
+      <section class="card source-card"><div class="section-title"><div><h2>官方历史法源</h2><p>只使用已核验的全国人大官方来源。缺少指定日期版本时明确提示。</p></div></div><form id="lawForm" class="source-form"><input id="lawName" placeholder="法律名称，例如公司法" required><input id="lawArticle" placeholder="条文，例如第二十八条"><input id="lawDate" type="date" required><button type="submit">查询施行版本</button></form><div id="lawResult" class="results"><p class="muted">尚未查询。</p></div></section>
+      <section class="card source-card"><div class="section-title"><div><h2>案例半自动导入</h2><p>导入公开案例文件或摘要，系统识别案号、法院、日期和正文状态。</p></div></div><form id="caseImportForm"><input id="caseFiles" type="file" multiple accept=".pdf,.docx,.txt,.md,.markdown"><div class="form-row"><label>范围 <select id="caseVisibility"><option value="public">公开案例</option><option value="private">当前案件案例</option></select></label><button type="submit">导入案例</button></div></form><div id="caseImportResult" class="notice" hidden></div><div id="caseRecords" class="document-list"></div></section>
+    </div>
+
+    <section class="card scholar-card">
+      <div class="section-title"><div><h2>限定学者模式</h2><p>先指定学者，再勾选本次允许使用的著作。每条命中保留版本和 PDF 页码，并区分原话、转述与本案推演。</p></div><button id="refreshScholarBooks" type="button" class="ghost">刷新著作</button></div>
+      <form id="scholarImportForm" class="scholar-form">
+        <input id="scholarName" placeholder="学者姓名" required>
+        <input id="scholarTitle" placeholder="著作名称" required>
+        <input id="scholarEdition" placeholder="版次，例如第3版">
+        <input id="scholarVersion" placeholder="版本或年份">
+        <input id="scholarSource" placeholder="来源或出版信息">
+        <input id="scholarFile" type="file" accept=".pdf,.docx,.txt,.md,.markdown">
+        <textarea id="scholarContent" rows="3" placeholder="也可直接粘贴文本，PDF 导入会保留页码"></textarea>
+        <label>文本性质 <select id="scholarKind"><option value="原话">原话</option><option value="转述">转述</option><option value="本案推演">本案推演</option></select></label>
+        <button type="submit">导入选定著作</button>
+      </form>
+      <div id="scholarImportResult" class="notice" hidden></div>
+      <div class="scholar-search">
+        <p class="muted scholar-scope">检索范围使用上方学者和下方已勾选的著作。</p>
+        <label>问题 <input id="scholarQuery" placeholder="检索该学者的观点"></label>
+        <label>内容类型 <select id="scholarSearchKind"><option value="">全部类型</option><option value="原话">原话</option><option value="转述">转述</option><option value="本案推演">本案推演</option></select></label>
+        <div id="scholarBooks" class="scholar-books"><p class="muted">填写学者姓名后刷新著作。</p></div>
+        <button id="scholarSearchButton" type="button">限定检索</button>
+      </div>
+      <div id="scholarResult" class="results"><p class="muted">尚未检索。</p></div>
+    </section>
+
     <section class="card migration-card"><div class="section-title"><div><h2>备份与恢复</h2><p>备份文件不含模型密钥。公开资料、写法卡和任务默认可迁移，私人资料必须主动勾选并选择案件。</p></div></div><div class="migration-actions"><label><input id="backupPrivate" type="checkbox"> 备份当前案件私人资料</label><button id="downloadBackup" type="button">下载备份 JSON</button><label class="restore-file">选择备份文件 <input id="restoreFile" type="file" accept="application/json,.json"></label><button id="restoreBackup" type="button" class="secondary">恢复备份</button></div><div id="backupResult" class="notice" hidden></div></section>
 
     <details class="card settings"><summary>模型设置</summary><p class="muted">密钥只保存在当前进程内，不写入项目文件、日志或导出文档。</p><form id="providerForm" class="provider-form"><input id="providerName" placeholder="服务名称"><input id="providerUrl" placeholder="OpenAI 兼容 API 根地址，例如 https://…/v1"><input id="providerModel" placeholder="模型名"><input id="providerKey" type="password" autocomplete="off" placeholder="API 密钥"><div><button type="submit">保存并测试</button><span id="providerResult" class="muted"></span></div></form></details>

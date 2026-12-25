@@ -73,7 +73,8 @@ def _mark(step: dict[str, Any], status: str, reason: str, output: str = "") -> N
 
 
 def execute(question: str, result: dict[str, Any], *, case_id: str | None = None,
-            cards: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], str, str]:
+            cards: list[dict[str, Any]] | None = None,
+            law_source: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], str, str]:
     """Execute the local portion of S00-S09 and return steps, answer, status."""
     steps = new_steps(question)
     by_id = {step["id"]: step for step in steps}
@@ -96,7 +97,12 @@ def execute(question: str, result: dict[str, Any], *, case_id: str | None = None
             _mark(by_id["S02"], "blocked", "没有可对照的事实证据")
             _mark(by_id["S03"], "skipped", "没有事实材料，暂不调度类案步骤")
         if DATE_RE.search(question):
-            _mark(by_id["S04"], "blocked", "问题包含争议日期，但历史法源版本源尚未配置", "不能用现行法替代历史版本")
+            if law_source and law_source.get("status") == "matched":
+                _mark(by_id["S04"], "completed", "已返回请求日期施行的官方历史版本",
+                      f"{law_source.get('law_name', '')} {law_source.get('version_label', '')}，施行日 {law_source.get('effective_from', '')}")
+            else:
+                reason = (law_source or {}).get("message") if law_source else "问题包含争议日期，但历史法源版本源尚未配置"
+                _mark(by_id["S04"], "blocked", reason or "历史法源版本不可用", "不能用现行法替代历史版本")
         else:
             _mark(by_id["S04"], "skipped", "问题未指定争议日期")
         if matched:

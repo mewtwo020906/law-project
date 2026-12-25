@@ -34,7 +34,10 @@ python platform/launch.py --check --no-browser
 - 研究任务持久化，记录步骤、状态、引用和失败原因
 - S00–S09 研究流程按问题复杂度调度，简单查询跳过不适用步骤，复杂任务记录 completed、skipped、blocked 和阻塞原因
 - 写法卡 CRUD、适用文书、争点、步骤和禁用情形，首张卡固定加入两条证据与反方审查步骤
-- 备份恢复支持公开资料、历史版本、段落、写法卡和任务记录，私人资料需要显式选择案件范围
+- 备份恢复支持公开资料、历史版本、段落、写法卡、官方法源、限定学者著作和任务记录，私人资料需要显式选择案件范围
+- 官方历史法源适配层按争议日期选择已核验施行版本，明确区分 blocked、missing_law、missing_version、not_configured 和 unavailable
+- 案例半自动导入识别案号、法院、裁判日期、来源和正文状态，摘要或链接记录会保留为待补全文并排除在正文检索之外
+- 限定学者模式只检索用户导入且明确勾选的著作，分开标记原话、转述和本案推演，并保留版本和页码定位
 - 外发开关默认关闭。开启时必须由使用者确认材料范围，模型失败会将任务标为 blocked
 - 可编辑 Word 草稿导出，引用和待核实状态随结果写入
 - 重开网页后可查看历史任务
@@ -47,9 +50,12 @@ python platform/launch.py --check --no-browser
 - `GET /api/info`
 - `GET /api/cases`，`POST /api/cases`
 - `GET /api/documents?case_id=...`
+- `GET /api/law-sources/status`，`GET /api/law-sources`，`POST /api/law-sources/query`，`POST /api/law-sources/register`
+- `GET /api/case-records?case_id=...`，`POST /api/case-records/import`
+- `GET /api/scholars`，`GET /api/scholars/books?scholar=...`，`POST /api/scholars/import`，`POST /api/scholars/search`
 - `GET /api/search?q=...`，`POST /api/search`
 - `POST /api/import`，JSON 结构为 `{"files":[{"filename":"a.txt","content_base64":"..."}],"case_id":null,"visibility":"public"}`
-- `POST /api/research`，JSON 结构为 `{"question":"...","case_id":null,"external_allowed":false,"external_confirmed":false}`
+- `POST /api/research`，JSON 结构为 `{"question":"...","case_id":null,"external_allowed":false,"external_confirmed":false,"law_name":null,"law_date":null,"law_article":null}`。提供法源字段时，S04 会按指定日期查询官方历史版本
 - `GET /api/tasks`，`GET /api/tasks/<id>`
 - `GET /api/cards`，`POST /api/cards`，`GET/POST/DELETE /api/cards/<id>` 用于保存和管理用户确认后的通用写法卡
 - `GET /api/backup?include_private=1&case_id=...` 下载 JSON 备份
@@ -82,9 +88,9 @@ python backend/cli.py --query "公司法" --case-id case_xxx
 python -m unittest discover -s tests -v
 ```
 
-当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、写法卡、S00–S09 流程、备份恢复、外发失败状态和 Word 导出。
+当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、写法卡、S00–S09 流程、备份恢复、官方历史法源、案例元数据导入、限定学者检索与 PDF 页码、外发失败状态和 Word 导出。
 
 ## 当前边界
 
-这是按需求文档完成的第二阶段开发。全国人大历史法源、人民法院案例库授权接入、限定学者著作、外部服务细粒度授权和完整的模型驱动论证仍需后续接入。当前 S00–S09 在本机资料范围内执行确定性步骤，缺少法源或案例时会标为 blocked，不用现行法或近似材料替代。外部模型调用会发送选中的本地命中片段，用户需要在开启外发前完成确认。当前研究结果是带原文引用的草稿，必须由用户或律师复核，不自动作出法律决定或对外发送。
+这是按需求文档完成的下一阶段开发。官方历史法源当前通过已授权官方接口或已核验记录接入，未授权时不会自动联网，也不会绕过登录或验证码。案例导入是用户提供文件后的半自动识别流程，尚未连接需要授权的人民法院案例库。限定学者模式只使用用户导入并明确勾选的著作，尚未实现模型自动生成的完整学术论证。当前 S00–S09 在本机资料范围内执行确定性步骤，缺少法源或案例时会标为 blocked，不用现行法或近似材料替代。外部模型调用会发送选中的本地命中片段，用户需要在开启外发前完成确认。当前研究结果是带原文引用的草稿，必须由用户或律师复核，不自动作出法律决定或对外发送。
 

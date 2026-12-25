@@ -39,6 +39,15 @@ class ResearchFlowTests(unittest.TestCase):
         self.assertIn("未找到可靠本地命中", answer)
         self.assertEqual(status, "completed_with_warnings")
 
+    def test_historical_source_can_complete_time_effect_step(self) -> None:
+        steps, _, _ = execute(
+            "根据2024年6月28日材料分析法律适用和证据。",
+            {"status": "matched", "hits": [{"title": "法条", "location": "第1段", "text": "原文"}]},
+            law_source={"status": "matched", "law_name": "公司法", "version_label": "2018年版", "effective_from": "2018-01-01"},
+        )
+        s04 = next(step for step in steps if step["id"] == "S04")
+        self.assertEqual(s04["status"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -166,6 +166,21 @@ class Storage:
           id TEXT PRIMARY KEY, name TEXT NOT NULL, content TEXT NOT NULL, source TEXT,
           created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS case_records (
+          id TEXT PRIMARY KEY, document_id TEXT REFERENCES documents(id), case_id TEXT REFERENCES cases(id),
+          title TEXT NOT NULL, case_number TEXT, court TEXT, judgment_date TEXT, source TEXT, url TEXT,
+          body_status TEXT NOT NULL, identity_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS case_records_number_idx ON case_records(case_number);
+        CREATE INDEX IF NOT EXISTS case_records_date_idx ON case_records(judgment_date);
+        CREATE TABLE IF NOT EXISTS law_versions (
+          id TEXT PRIMARY KEY, law_name TEXT NOT NULL, article TEXT, version_label TEXT NOT NULL,
+          effective_from TEXT NOT NULL, effective_to TEXT, text TEXT NOT NULL,
+          source_url TEXT NOT NULL, source_name TEXT NOT NULL, source_status TEXT NOT NULL,
+          content_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+          UNIQUE(law_name, article, effective_from, content_hash)
+        );
+        CREATE INDEX IF NOT EXISTS law_versions_lookup ON law_versions(law_name, article, effective_from);
         """)
         # Cards were intentionally kept backwards compatible with the first
         # milestone.  These columns describe reusable method metadata only.
@@ -331,6 +346,14 @@ class Storage:
                 continue
             score = len(matched) + (4 if query.lower() in normalized else 0)
             item = dict(row)
+            case_record = self.db.execute("SELECT id,case_number,court,judgment_date,body_status,source,url FROM case_records WHERE document_id=?", (row["document_id"],)).fetchone()
+            if case_record:
+                item["case_record_id"] = case_record["id"]
+                item["case_number"] = case_record["case_number"]
+                item["court"] = case_record["court"]
+                item["judgment_date"] = case_record["judgment_date"]
+                item["body_status"] = case_record["body_status"]
+                item["verification"] = "仅摘要，待核实裁判全文" if case_record["body_status"] == "summary" else "已保存案例原文，引用前请回读"
             item["score"] = score
             item["location"] = f"第{row['page']}页，第{row['ordinal']}段" if row["page"] else f"第{row['ordinal']}段"
             item["matched_terms"] = matched[:12]
@@ -538,10 +561,22 @@ class Storage:
                           (not selected or case["id"] in selected)]
         cards = [dict(row) for row in self.db.execute(
             "SELECT id,name,content,source,applicable_document,issues,steps_json,forbidden_json,confirmed,created_at,updated_at FROM cards ORDER BY updated_at").fetchall()]
+        case_records = [dict(row) for row in self.db.execute("SELECT * FROM case_records ORDER BY updated_at").fetchall()
+                        if allowed("private" if row["case_id"] else "public", row["case_id"])]
+        law_versions = [dict(row) for row in self.db.execute(
+            "SELECT id,law_name,article,version_label,effective_from,effective_to,text,source_url,source_name,source_status,content_hash,created_at FROM law_versions ORDER BY law_name,article,effective_from").fetchall()]
+        scholar_books: list[dict[str, Any]] = []
+        scholar_passages: list[dict[str, Any]] = []
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scholar_books'").fetchone():
+            scholar_books = [dict(row) for row in self.db.execute(
+                "SELECT id,scholar,title,edition,version,source,filename,content_hash,imported_at FROM scholar_books ORDER BY scholar,title,edition,version").fetchall()]
+            scholar_passages = [dict(row) for row in self.db.execute(
+                "SELECT id,book_id,page,ordinal,text,content_kind,verification FROM scholar_passages ORDER BY book_id,ordinal").fetchall()]
         return {"type": "law-workbench-backup", "schema_version": 1, "created_at": now(),
                 "includes_private": bool(include_private), "case_ids": sorted(selected),
-                "cases": exported_cases, "documents": documents, "cards": cards,
-                "tasks": tasks, "contains_secrets": False}
+                "cases": exported_cases, "documents": documents, "case_records": case_records,
+                "cards": cards, "law_versions": law_versions, "scholar_books": scholar_books,
+                "scholar_passages": scholar_passages, "tasks": tasks, "contains_secrets": False}
 
     @_synchronised
     def restore_backup(self, payload: dict[str, Any], *, include_private: bool = False,
@@ -561,7 +596,8 @@ class Storage:
 
         counts = {"cases_added": 0, "documents_added": 0, "versions_added": 0,
                   "passages_added": 0, "cards_added": 0, "tasks_added": 0,
-                  "private_skipped": 0}
+                  "law_versions_added": 0, "case_records_added": 0, "scholar_books_added": 0,
+                  "scholar_passages_added": 0, "private_skipped": 0}
         with self.db:
             for raw_case in payload.get("cases", []):
                 if not isinstance(raw_case, dict):
@@ -629,6 +665,25 @@ class Storage:
                              _clean(raw_passage.get("heading")), text))
                         counts["passages_added"] += int(before_passage is None)
 
+            for raw_record in payload.get("case_records", []):
+                if not isinstance(raw_record, dict):
+                    continue
+                record_id, case_id = _clean(raw_record.get("id"), 100), raw_record.get("case_id")
+                if not record_id or not allowed("private" if case_id else "public", case_id):
+                    if case_id:
+                        counts["private_skipped"] += 1
+                    continue
+                before = self.db.execute("SELECT 1 FROM case_records WHERE id=?", (record_id,)).fetchone()
+                self.db.execute("""INSERT OR IGNORE INTO case_records
+                    (id,document_id,case_id,title,case_number,court,judgment_date,source,url,body_status,identity_hash,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (record_id, _clean(raw_record.get("document_id"), 100), case_id,
+                    _clean(raw_record.get("title"), 300) or "未命名案例", _clean(raw_record.get("case_number"), 160),
+                    _clean(raw_record.get("court"), 200), _clean(raw_record.get("judgment_date"), 40),
+                    _clean(raw_record.get("source"), 500), _clean(raw_record.get("url"), 2000),
+                    _clean(raw_record.get("body_status"), 20) or "pending", _clean(raw_record.get("identity_hash"), 100) or record_id,
+                    _clean(raw_record.get("created_at"), 80) or now(), _clean(raw_record.get("updated_at"), 80) or now()))
+                counts["case_records_added"] = counts.get("case_records_added", 0) + int(before is None)
+
             for raw_card in payload.get("cards", []):
                 if not isinstance(raw_card, dict):
                     continue
@@ -644,6 +699,63 @@ class Storage:
                     raw_card.get("steps_json", "[]"), raw_card.get("forbidden_json", "[]"), int(bool(raw_card.get("confirmed"))),
                     _clean(raw_card.get("created_at"), 80) or now(), _clean(raw_card.get("updated_at"), 80) or now()))
                 counts["cards_added"] += int(before is None)
+
+            for raw_law in payload.get("law_versions", []):
+                if not isinstance(raw_law, dict):
+                    continue
+                law_id = _clean(raw_law.get("id"), 100)
+                text = raw_law.get("text")
+                content_hash = raw_law.get("content_hash")
+                if not law_id or not isinstance(text, str) or not isinstance(content_hash, str):
+                    continue
+                if hashlib.sha256(text.encode("utf-8")).hexdigest() != content_hash:
+                    raise ValueError(f"备份法源正文校验失败：{law_id}")
+                before = self.db.execute("SELECT 1 FROM law_versions WHERE id=?", (law_id,)).fetchone()
+                self.db.execute("""INSERT OR IGNORE INTO law_versions
+                    (id,law_name,article,version_label,effective_from,effective_to,text,source_url,source_name,source_status,content_hash,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (law_id, _clean(raw_law.get("law_name"), 300) or "未命名法律",
+                    _clean(raw_law.get("article"), 100), _clean(raw_law.get("version_label"), 120) or "未标明版本",
+                    _clean(raw_law.get("effective_from"), 20), _clean(raw_law.get("effective_to"), 20), text,
+                    _clean(raw_law.get("source_url"), 2000) or "", _clean(raw_law.get("source_name"), 200) or "",
+                    _clean(raw_law.get("source_status"), 50) or "official_verified", content_hash,
+                    _clean(raw_law.get("created_at"), 80) or now()))
+                counts["law_versions_added"] += int(before is None)
+
+            scholar_table = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scholar_books'").fetchone()
+            if scholar_table:
+                for raw_book in payload.get("scholar_books", []):
+                    if not isinstance(raw_book, dict):
+                        continue
+                    book_id = _clean(raw_book.get("id"), 100)
+                    scholar = _clean(raw_book.get("scholar"), 120)
+                    title = _clean(raw_book.get("title"), 300)
+                    if not book_id or not scholar or not title:
+                        continue
+                    before = self.db.execute("SELECT 1 FROM scholar_books WHERE id=?", (book_id,)).fetchone()
+                    self.db.execute("""INSERT OR IGNORE INTO scholar_books
+                        (id,scholar,title,edition,version,source,filename,content_hash,imported_at)
+                        VALUES(?,?,?,?,?,?,?,?,?)""", (book_id, scholar, title,
+                        _clean(raw_book.get("edition"), 120), _clean(raw_book.get("version"), 120),
+                        _clean(raw_book.get("source"), 1000), _clean(raw_book.get("filename"), 240) or "restore.txt",
+                        _clean(raw_book.get("content_hash"), 100), _clean(raw_book.get("imported_at"), 80) or now()))
+                    counts["scholar_books_added"] += int(before is None)
+                for raw_passage in payload.get("scholar_passages", []):
+                    if not isinstance(raw_passage, dict):
+                        continue
+                    passage_id = _clean(raw_passage.get("id"), 100)
+                    book_id = _clean(raw_passage.get("book_id"), 100)
+                    text = raw_passage.get("text")
+                    if not passage_id or not book_id or not isinstance(text, str) or not text.strip():
+                        continue
+                    if not self.db.execute("SELECT 1 FROM scholar_books WHERE id=?", (book_id,)).fetchone():
+                        continue
+                    before = self.db.execute("SELECT 1 FROM scholar_passages WHERE id=?", (passage_id,)).fetchone()
+                    self.db.execute("""INSERT OR IGNORE INTO scholar_passages
+                        (id,book_id,page,ordinal,text,content_kind,verification) VALUES(?,?,?,?,?,?,?)""",
+                        (passage_id, book_id, raw_passage.get("page"), int(raw_passage.get("ordinal", 1)), text,
+                         _clean(raw_passage.get("content_kind"), 20) or "原话",
+                         _clean(raw_passage.get("verification"), 200) or "待核实：请回读同版原文"))
+                    counts["scholar_passages_added"] += int(before is None)
 
             for raw_task in payload.get("tasks", []):
                 if not isinstance(raw_task, dict):
@@ -664,4 +776,169 @@ class Storage:
                 counts["tasks_added"] += int(before is None)
         return counts
 
+
+
+
+    def _parse_case_metadata(self, filename: str, raw: bytes, item: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+        text = ""
+        parsed: dict[str, Any] = {}
+        file_format = Path(filename).suffix.lower().lstrip(".") or "txt"
+        if raw:
+            try:
+                parsed, text, file_format = extract_bytes(filename, raw)
+            except ValueError:
+                text = raw.decode("utf-8-sig", errors="replace")
+        source_metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        parsed.update({key: value for key, value in source_metadata.items() if value is not None})
+        # Accept the labels used by common public case exports in addition to
+        # the canonical storage names.  Keep the canonical key when both are
+        # present so an explicit caller value wins.
+        aliases = {
+            "case_no": "case_number", "caseNo": "case_number", "number": "case_number",
+            "date": "judgment_date", "decision_date": "judgment_date", "judgmentDate": "judgment_date",
+            "source_name": "source", "source_url": "url", "link": "url",
+        }
+        for alias, canonical in aliases.items():
+            if parsed.get(canonical) is None and parsed.get(alias) is not None:
+                parsed[canonical] = parsed[alias]
+        summary_value = source_metadata.get("summary", item.get("summary"))
+        if not text.strip() and isinstance(summary_value, str) and summary_value.strip() and summary_value.strip().lower() not in {"true", "false"}:
+            text = summary_value.strip()
+            parsed.setdefault("body_status", "summary")
+        for key in ("title", "case_number", "court", "judgment_date", "source", "url", "body_status"):
+            if item.get(key) is not None:
+                parsed[key] = item[key]
+        for alias, canonical in aliases.items():
+            if parsed.get(canonical) is None and item.get(alias) is not None:
+                parsed[canonical] = item[alias]
+        labels = {
+            "标题": "title", "案号": "case_number", "案?号": "case_number", "法院": "court",
+            "审理法院": "court", "裁判日期": "judgment_date", "判决日期": "judgment_date",
+            "日期": "judgment_date", "来源": "source", "原链接": "url", "正文状态": "body_status",
+        }
+        label_text = text
+        if Path(filename).suffix.lower() in {".txt", ".md", ".markdown", ""} and raw:
+            label_text = raw.decode("utf-8-sig", errors="replace")
+        for line in label_text.replace("\r", "\n").split("\n")[:50]:
+            match = re.match(r"^\s*(标题|案号|案?号|法院|审理法院|裁判日期|判决日期|日期|来源|原链接|正文状态)\s*[：:]\s*(.*)$", line)
+            if match:
+                parsed.setdefault(labels[match.group(1)], match.group(2).strip())
+        body = text.strip()
+        title = _clean(parsed.get("title"), 300) or next((line.strip() for line in text.splitlines() if line.strip()), Path(filename).stem or "未命名案例")
+        case_number = _clean(parsed.get("case_number"), 160)
+        if not case_number:
+            match = re.search(r"[（(]?\d{4}[）)]?[\u4e00-\u9fffA-Za-z0-9-]{2,40}(?:号|字)?", text)
+            case_number = match.group(0).strip() if match else None
+        court = _clean(parsed.get("court"), 200)
+        if not court:
+            match = re.search(r"[\u4e00-\u9fffA-Za-z]{2,40}人民法院", text)
+            court = match.group(0) if match else None
+        judgment_date = _clean(parsed.get("judgment_date"), 40)
+        if judgment_date:
+            match = re.search(r"(?:19|20)\d{2}\s*[年/-]\s*\d{1,2}\s*[月/-]\s*\d{1,2}", judgment_date)
+            judgment_date = re.sub(r"\s+", "", match.group(0)) if match else judgment_date
+        if not judgment_date:
+            match = re.search(r"(?:19|20)\d{2}\s*[年/-]\s*\d{1,2}\s*[月/-]\s*\d{1,2}", text)
+            judgment_date = re.sub(r"\s+", "", match.group(0)) if match else None
+        body_status = str(parsed.get("body_status") or "").strip().lower()
+        summary_flag = any(source.get(key) is True for source in (item, source_metadata) for key in ("is_summary", "is_abstract", "summary"))
+        if body_status in {"摘要", "summary", "仅摘要", "摘要版", "abstract"} or summary_flag:
+            body_status = "summary"
+        elif body_status in {"待补", "pending", "待补正文", "link_only"} or not body:
+            body_status = "pending"
+        else:
+            body_status = "full"
+        return {"title": title, "case_number": case_number, "court": court, "judgment_date": judgment_date,
+                "source": _clean(parsed.get("source"), 500), "url": _clean(parsed.get("url"), 2000),
+                "body_status": body_status}, body, file_format
+
+    @_synchronised
+    def import_case_payload(self, item: dict[str, Any], *, case_id: str | None = None,
+                            visibility: str = "public") -> dict[str, Any]:
+        if not isinstance(item, dict):
+            raise ValueError("案例文件项无效")
+        if visibility not in {"public", "private"}:
+            raise ValueError("visibility 必须是 public 或 private")
+        if visibility == "private" and not case_id:
+            raise ValueError("私人案例必须指定 case_id")
+        if case_id and not self.db.execute("SELECT 1 FROM cases WHERE id=?", (case_id,)).fetchone():
+            # Match ordinary document import behavior even for metadata-only
+            # records, which have no document import call to create the case.
+            self.create_case(case_id, case_id)
+        filename = _clean(item.get("filename") or item.get("name"), 240) or "case.txt"
+        if item.get("content_base64") is not None:
+            try:
+                raw = base64.b64decode(item["content_base64"], validate=True)
+            except Exception as exc:
+                raise ValueError("content_base64 无效") from exc
+        elif isinstance(item.get("content"), str):
+            raw = item["content"].encode("utf-8")
+        else:
+            raw = b""
+        metadata, body, file_format = self._parse_case_metadata(filename, raw, item)
+        if not metadata.get("source"):
+            metadata["source"] = filename
+        body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest() if body else "pending"
+        identity = json.dumps([case_id, visibility, metadata.get("title"), metadata.get("case_number"), metadata.get("court"), metadata.get("judgment_date"), metadata.get("url"), body_hash, metadata.get("body_status")], ensure_ascii=False, sort_keys=True)
+        identity_hash = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        existing = self.db.execute("SELECT id,document_id FROM case_records WHERE identity_hash=?", (identity_hash,)).fetchone()
+        if existing:
+            return {"status": "duplicate", "case_record_id": existing[0], "document_id": existing[1], "title": metadata["title"], "filename": filename, "body_status": metadata["body_status"]}
+        natural = self.db.execute("""SELECT id,document_id FROM case_records
+            WHERE COALESCE(case_id,'')=COALESCE(?, '') AND COALESCE(case_number,'')=COALESCE(?, '')
+              AND COALESCE(court,'')=COALESCE(?, '') AND title=? ORDER BY updated_at DESC LIMIT 1""",
+            (case_id, metadata.get("case_number"), metadata.get("court"), metadata["title"])).fetchone()
+        document_id = None
+        import_result: dict[str, Any] | None = None
+        preserved_document_id = None
+        if natural:
+            current_record = self.db.execute("SELECT document_id,body_status FROM case_records WHERE id=?", (natural[0],)).fetchone()
+            if current_record and current_record[0] and current_record[1] == "full" and metadata["body_status"] in {"pending", "summary"}:
+                # A later link or summary cannot replace an already imported
+                # full text. Keep the record searchable from the full source.
+                preserved_document_id = current_record[0]
+                document_id = preserved_document_id
+                metadata["body_status"] = "full"
+        if not preserved_document_id and metadata["body_status"] != "pending" and body:
+            import_filename, import_raw = filename, raw
+            # API callers may provide a structured metadata summary without a
+            # physical file.  Store that text as a TXT version while retaining
+            # the original filename as the case source metadata.
+            if not import_raw and Path(import_filename).suffix.lower() not in {".pdf", ".docx", ".txt", ".md", ".markdown", ""}:
+                import_filename, import_raw = f"{Path(import_filename).stem or 'case'}.txt", body.encode("utf-8")
+            import_result = self.import_file(import_filename, import_raw, case_id=case_id, visibility=visibility, metadata={
+                "title": metadata["title"], "category": "裁判", "source": metadata.get("source"),
+                "url": metadata.get("url"), "published_at": metadata.get("judgment_date")})
+            document_id = import_result.get("document_id")
+        timestamp = now()
+        record_id = natural[0] if natural else _id("case_record")
+        with self.db:
+            if natural:
+                # A metadata-only link or a summary update must not discard a
+                # previously imported full-text document.  Retain the most
+                # complete body available for this natural case identity.
+                current = self.db.execute("SELECT document_id,body_status FROM case_records WHERE id=?", (record_id,)).fetchone()
+                if current and current[0] and metadata["body_status"] == "pending":
+                    document_id = current[0]
+                    metadata["body_status"] = current[1] or "full"
+                elif current and current[1] == "full" and metadata["body_status"] == "summary":
+                    document_id = current[0]
+                    metadata["body_status"] = "full"
+                self.db.execute("""UPDATE case_records SET document_id=?,title=?,case_number=?,court=?,judgment_date=?,source=?,url=?,body_status=?,identity_hash=?,updated_at=? WHERE id=?""",
+                                (document_id, metadata["title"], metadata.get("case_number"), metadata.get("court"), metadata.get("judgment_date"), metadata.get("source"), metadata.get("url"), metadata["body_status"], identity_hash, timestamp, record_id))
+            else:
+                self.db.execute("""INSERT INTO case_records(id,document_id,case_id,title,case_number,court,judgment_date,source,url,body_status,identity_hash,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (record_id, document_id, case_id, metadata["title"], metadata.get("case_number"), metadata.get("court"), metadata.get("judgment_date"), metadata.get("source"), metadata.get("url"), metadata["body_status"], identity_hash, timestamp, timestamp))
+        status = "pending" if metadata["body_status"] == "pending" else (import_result or {}).get("status", "imported")
+        return {"status": status, "case_record_id": record_id, "document_id": document_id, "title": metadata["title"],
+                "case_number": metadata.get("case_number"), "court": metadata.get("court"), "judgment_date": metadata.get("judgment_date"),
+                "source": metadata.get("source"), "url": metadata.get("url"), "body_status": metadata["body_status"], "filename": filename}
+
+    @_synchronised
+    def list_case_records(self, case_id: str | None = None) -> list[dict[str, Any]]:
+        if case_id:
+            rows = self.db.execute("SELECT * FROM case_records WHERE case_id IS NULL OR case_id=? ORDER BY updated_at DESC", (case_id,)).fetchall()
+        else:
+            rows = self.db.execute("SELECT * FROM case_records WHERE case_id IS NULL ORDER BY updated_at DESC").fetchall()
+        return [dict(row) for row in rows]
 

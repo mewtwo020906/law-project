@@ -131,6 +131,42 @@ class WorkbenchApiTests(unittest.TestCase):
         s07 = next(step for step in payload["task"]["steps"] if step["id"] == "S07")
         self.assertIn("行政事实审查", s07["writing_cards"])
 
+    def test_case_record_import_route_reports_pending_and_metadata(self) -> None:
+        status, _, payload = self.call("POST", "/api/case-records/import", {
+            "files": [
+                {"filename": "判决.txt", "content": "标题：案例一\n案号：(2024)京01民终1号\n法院：北京市第一中级人民法院\n正文：合同解除条件。"},
+                {"filename": "待补.txt", "metadata": {"title": "案例二", "case_number": "(2023)沪01民初2号"}},
+            ]
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["counts"]["imported"], 1)
+        self.assertEqual(payload["counts"]["pending"], 1)
+        status, _, payload = self.call("GET", "/api/case-records")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["records"]), 2)
+
+    def test_official_historical_source_routes(self) -> None:
+        status, _, response = self.call("GET", "/api/law-sources?law_name=%E5%85%AC%E5%8F%B8%E6%B3%95&on_date=2024-06-28&article=%E7%AC%AC%E4%BA%8C%E5%8D%81%E5%85%AB%E6%9D%A1")
+        self.assertEqual(status, 200)
+        self.assertEqual(response["source"]["status"], "blocked")
+        payload = {
+            "law_name": "公司法", "article": "第二十八条", "version_label": "2018年版",
+            "effective_from": "2018-01-01", "effective_to": "2024-06-30",
+            "text": "2018版第二十八条原文", "source_url": "https://flk.npc.gov.cn/detail2.html",
+            "verified": True,
+        }
+        status, _, response = self.call("POST", "/api/law-sources/register", payload)
+        self.assertEqual(status, 201)
+        self.assertEqual(response["source"]["status"], "registered")
+        status, _, response = self.call("POST", "/api/law-sources/query", {
+            "law_name": "公司法", "on_date": "2024-06-28", "article": "第二十八条",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(response["source"]["status"], "matched")
+        status, _, response = self.call("GET", "/api/law-sources?law_name=%E5%85%AC%E5%8F%B8%E6%B3%95&on_date=2024-07-03&article=%E7%AC%AC%E4%BA%8C%E5%8D%81%E5%85%AB%E6%9D%A1")
+        self.assertEqual(status, 200)
+        self.assertEqual(response["source"]["status"], "missing_version")
+
 
 if __name__ == "__main__":
     unittest.main()
