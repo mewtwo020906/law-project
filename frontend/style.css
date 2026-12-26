@@ -61,8 +61,10 @@ button:disabled { cursor: wait; opacity: .6; }
 .external-manifest li span, .external-material-list li span { color: #61736d; display: block; font-size: .9em; }
 .external-manifest li p, .external-material-list li p { margin: 4px 0 0; white-space: pre-wrap; }
 .history-card { margin-top: 20px; }
+.version-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .history-item { align-items: flex-start; background: transparent; border-bottom: 1px solid #edf1ef; border-radius: 0; color: #1c2a27; display: flex; flex-direction: column; gap: 5px; padding: 12px 0; text-align: left; width: 100%; }
-.history-item:hover { background: #f7fbf9; }
+.history-open { align-items: flex-start; background: transparent; border-radius: 0; color: #1c2a27; display: flex; flex-direction: column; gap: 5px; padding: 0; text-align: left; width: 100%; }
+.history-open:hover { background: #f7fbf9; }
 .settings { margin-top: 20px; }
 .settings summary { cursor: pointer; font-weight: 700; }
 .provider-form { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; margin-top: 15px; }

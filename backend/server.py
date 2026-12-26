@@ -185,7 +185,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                                  "law_read_only": True, "project_root": str(PROJECT_ROOT),
                                  "provider": {**self.app.provider.status(), "provider_id": self.app.active_provider_id},
                                  "api_version": VERSION,
-                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "official_historical_sources", "case_import", "scholar_mode", "docx_export", "external_material_manifest"]})
+                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "official_historical_sources", "case_import", "scholar_mode", "docx_export", "external_material_manifest", "soft_delete", "backup_integrity"]})
                 return
             if route == "/api/cases":
                 self._json(200, {"ok": True, "cases": self.app.storage.list_cases()})
@@ -469,12 +469,30 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._error(error)
 
     def do_DELETE(self) -> None:
-        route = urlsplit(self.path).path
-        if not route.startswith("/api/cards/"):
-            self._json(404, {"ok": False, "error": "not_found"})
+        parsed = urlsplit(self.path)
+        route = parsed.path
+        params = parse_qs(parsed.query)
+        if route.startswith("/api/cards/"):
+            deleted = self.app.storage.delete_card(route.removeprefix("/api/cards/"))
+            self._json(200 if deleted else 404, {"ok": deleted, "deleted": deleted} if deleted else {"ok": False, "error": "card_not_found"})
             return
-        deleted = self.app.storage.delete_card(route.removeprefix("/api/cards/"))
-        self._json(200 if deleted else 404, {"ok": deleted, "deleted": deleted} if deleted else {"ok": False, "error": "card_not_found"})
+        if route.startswith("/api/tasks/"):
+            task_id = route.removeprefix("/api/tasks/").strip("/")
+            if not task_id or "/" in task_id:
+                self._json(404, {"ok": False, "error": "task_not_found"})
+                return
+            deleted = self.app.storage.delete_task(task_id, params.get("case_id", [None])[0])
+            self._json(200 if deleted else 404, {"ok": True, **(deleted or {})} if deleted else {"ok": False, "error": "task_not_found"})
+            return
+        segments = route.strip("/").split("/")
+        if len(segments) == 5 and segments[0:2] == ["api", "documents"] and segments[3] == "versions":
+            document_id, version_id = segments[2], segments[4]
+            deleted = self.app.storage.delete_document_version(
+                document_id, version_id, params.get("case_id", [None])[0],
+            )
+            self._json(200 if deleted else 404, {"ok": True, **(deleted or {})} if deleted else {"ok": False, "error": "document_version_not_found"})
+            return
+        self._json(404, {"ok": False, "error": "not_found"})
 
 
 def serve(host: str, port: int, provider_base_url: str | None = None, provider_model: str | None = None) -> None:

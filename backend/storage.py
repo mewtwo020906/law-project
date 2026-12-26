@@ -34,6 +34,24 @@ def _clean(value: Any, limit: int = 500) -> str | None:
     return text[:limit] if text else None
 
 
+def _backup_digest(payload: dict[str, Any]) -> str:
+    """Return a stable SHA-256 digest for a backup payload.
+
+    The integrity envelope is excluded from the input so that the digest can
+    be recomputed before a restore. Sorting object keys and using compact JSON
+    keeps the digest independent of whitespace or object insertion order.
+    """
+    unsigned = {key: value for key, value in payload.items() if key != "integrity"}
+    encoded = json.dumps(
+        unsigned,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _synchronised(method):
     """Serialize use of the single SQLite connection across HTTP threads."""
     def wrapped(self, *args, **kwargs):
@@ -142,12 +160,12 @@ class Storage:
         CREATE TABLE IF NOT EXISTS documents (
           id TEXT PRIMARY KEY, case_id TEXT REFERENCES cases(id), visibility TEXT NOT NULL,
           title TEXT NOT NULL, category TEXT, source TEXT, url TEXT, published_at TEXT,
-          effective_date TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+          effective_date TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
         );
         CREATE TABLE IF NOT EXISTS document_versions (
           id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id), version_no INTEGER NOT NULL,
           content_hash TEXT NOT NULL, filename TEXT NOT NULL, file_format TEXT NOT NULL,
-          content TEXT NOT NULL, imported_at TEXT NOT NULL, UNIQUE(document_id, version_no),
+          content TEXT NOT NULL, imported_at TEXT NOT NULL, deleted_at TEXT, UNIQUE(document_id, version_no),
           UNIQUE(document_id, content_hash)
         );
         CREATE TABLE IF NOT EXISTS passages (
@@ -161,7 +179,7 @@ class Storage:
           status TEXT NOT NULL, external_allowed INTEGER NOT NULL DEFAULT 0,
           external_confirmed INTEGER NOT NULL DEFAULT 0, answer TEXT, steps_json TEXT NOT NULL,
           citations_json TEXT NOT NULL, external_materials_json TEXT NOT NULL DEFAULT '[]',
-          error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+          error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
         );
         CREATE TABLE IF NOT EXISTS cards (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, content TEXT NOT NULL, source TEXT,
@@ -216,6 +234,10 @@ class Storage:
         task_columns = {row[1] for row in self.db.execute("PRAGMA table_info(tasks)").fetchall()}
         if "external_materials_json" not in task_columns:
             self.db.execute("ALTER TABLE tasks ADD COLUMN external_materials_json TEXT NOT NULL DEFAULT '[]'")
+        for table in ("documents", "document_versions", "tasks"):
+            columns = {row[1] for row in self.db.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "deleted_at" not in columns:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN deleted_at TEXT")
         self.db.commit()
 
     @_synchronised
@@ -441,15 +463,24 @@ class Storage:
 
     @_synchronised
     def list_documents(self, case_id: str | None = None) -> list[dict[str, Any]]:
-        scopes = self._scope(case_id)
-        placeholders = ",".join("?" for _ in scopes)
         rows = self.db.execute(f"""SELECT d.id,d.case_id,d.visibility,d.title,d.category,d.source,d.url,d.published_at,d.effective_date,
-          d.updated_at, v.id AS version_id,v.version_no,v.filename, length(v.content) AS content_length
+          d.updated_at, v.id AS version_id,v.version_no,v.filename, length(v.content) AS content_length,
+          (SELECT COUNT(*) FROM document_versions WHERE document_id=d.id AND deleted_at IS NULL) AS version_count
           FROM documents d JOIN document_versions v ON v.document_id=d.id
           WHERE (d.visibility='public' OR (d.visibility='private' AND d.case_id=?))
-          AND v.version_no=(SELECT MAX(version_no) FROM document_versions WHERE document_id=d.id)
+          AND d.deleted_at IS NULL AND v.deleted_at IS NULL
+          AND v.version_no=(SELECT MAX(version_no) FROM document_versions WHERE document_id=d.id AND deleted_at IS NULL)
           ORDER BY d.updated_at DESC""", ((case_id,) if case_id else (None,))).fetchall()
-        return [dict(row) for row in rows]
+        documents: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["versions"] = [dict(version) for version in self.db.execute(
+                "SELECT id,version_no,filename,imported_at FROM document_versions "
+                "WHERE document_id=? AND deleted_at IS NULL ORDER BY version_no DESC",
+                (item["id"],),
+            ).fetchall()]
+            documents.append(item)
+        return documents
 
     @_synchronised
     def search(self, query: str, *, case_id: str | None = None, limit: int = 10) -> dict[str, Any]:
@@ -462,7 +493,8 @@ class Storage:
         sql = f"""SELECT p.id AS passage_id,p.text,p.ordinal,p.page,p.heading,v.id AS version_id,v.version_no,
           d.id AS document_id,d.case_id,d.visibility,d.title,d.category,d.source,d.url,d.published_at,d.effective_date
           FROM passages p JOIN document_versions v ON v.id=p.version_id JOIN documents d ON d.id=v.document_id
-          WHERE {scope} AND v.version_no=(SELECT MAX(version_no) FROM document_versions WHERE document_id=d.id)"""
+          WHERE {scope} AND d.deleted_at IS NULL AND v.deleted_at IS NULL
+          AND v.version_no=(SELECT MAX(version_no) FROM document_versions WHERE document_id=d.id AND deleted_at IS NULL)"""
         rows = self.db.execute(sql, params).fetchall()
         hits = []
         for row in rows:
@@ -516,7 +548,7 @@ class Storage:
         return item
 
     def _get_task_unscoped(self, task_id: str) -> dict[str, Any] | None:
-        return self._format_task(self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
+        return self._format_task(self.db.execute("SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL", (task_id,)).fetchone())
 
     @_synchronised
     def finish_task(self, task_id: str, *, answer: str, citations: list[dict[str, Any]],
@@ -538,20 +570,92 @@ class Storage:
     @_synchronised
     def get_task(self, task_id: str, case_id: str | None = None) -> dict[str, Any] | None:
         if case_id:
-            row = self.db.execute("SELECT * FROM tasks WHERE id=? AND (case_id=? OR case_id IS NULL)", (task_id, case_id)).fetchone()
+            row = self.db.execute("SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL AND (case_id=? OR case_id IS NULL)", (task_id, case_id)).fetchone()
         else:
-            row = self.db.execute("SELECT * FROM tasks WHERE id=? AND case_id IS NULL", (task_id,)).fetchone()
+            row = self.db.execute("SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL AND case_id IS NULL", (task_id,)).fetchone()
         return self._format_task(row)
 
     @_synchronised
     def list_tasks(self, query: str | None = None, case_id: str | None = None) -> list[dict[str, Any]]:
-        scope = "(case_id=? OR case_id IS NULL)" if case_id else "case_id IS NULL"
+        scope = "deleted_at IS NULL AND (case_id=? OR case_id IS NULL)" if case_id else "deleted_at IS NULL AND case_id IS NULL"
         params: list[Any] = [case_id] if case_id else []
         if query:
             rows = self.db.execute(f"SELECT id FROM tasks WHERE {scope} AND question LIKE ? ORDER BY created_at DESC", (*params, f"%{query}%")).fetchall()
         else:
             rows = self.db.execute(f"SELECT id FROM tasks WHERE {scope} ORDER BY created_at DESC", params).fetchall()
         return [self.get_task(row[0], case_id) for row in rows if self.get_task(row[0], case_id)]
+
+    @_synchronised
+    def delete_task(self, task_id: str, case_id: str | None = None) -> dict[str, Any] | None:
+        """Delete one research session while retaining its source materials.
+
+        The returned task is a snapshot for the API audit response.  Case-scoped
+        tasks can only be removed when the caller supplies the same case id.
+        Public tasks have ``case_id`` set to null and can be removed without a
+        case selection.
+        """
+        if case_id:
+            row = self.db.execute(
+                "SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL AND (case_id=? OR case_id IS NULL)",
+                (task_id, case_id),
+            ).fetchone()
+        else:
+            row = self.db.execute("SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL AND case_id IS NULL", (task_id,)).fetchone()
+        task = self._format_task(row)
+        if not task:
+            return None
+        with self.db:
+            self.db.execute("UPDATE tasks SET deleted_at=?, updated_at=? WHERE id=?", (now(), now(), task_id))
+        return {"task": task, "deleted": True}
+
+    @_synchronised
+    def delete_document_version(self, document_id: str, version_id: str,
+                                case_id: str | None = None) -> dict[str, Any] | None:
+        """Delete a selected material version and report the deletion impact.
+
+        The material document is retained while another version remains.  If
+        the selected version is the document's only version, the empty
+        document and its case-record metadata are removed as well.  Research
+        sessions keep their citation snapshots, so deleting source material
+        does not silently rewrite prior work.
+        """
+        scope = "d.visibility='public'" if not case_id else "(d.visibility='public' OR (d.visibility='private' AND d.case_id=?))"
+        params: tuple[Any, ...] = (case_id, document_id, version_id) if case_id else (document_id, version_id)
+        row = self.db.execute(
+            f"""SELECT d.id AS document_id,d.case_id,d.visibility,d.title,v.id AS version_id,
+                       v.version_no,v.filename,
+                       (SELECT COUNT(*) FROM document_versions WHERE document_id=d.id AND deleted_at IS NULL) AS version_count,
+                       (SELECT COUNT(*) FROM passages WHERE version_id=v.id) AS passage_count
+                FROM documents d JOIN document_versions v ON v.document_id=d.id
+               WHERE {scope} AND d.deleted_at IS NULL AND v.deleted_at IS NULL AND d.id=? AND v.id=?""",
+            params,
+        ).fetchone()
+        if not row:
+            return None
+        version_count = int(row["version_count"] or 0)
+        task_snapshot_count = self.db.execute(
+            "SELECT COUNT(*) FROM tasks WHERE citations_json LIKE ? OR external_materials_json LIKE ?",
+            (f"%{version_id}%", f"%{version_id}%"),
+        ).fetchone()[0]
+        document_deleted = version_count <= 1
+        with self.db:
+            deleted_at = now()
+            self.db.execute("UPDATE document_versions SET deleted_at=? WHERE id=?", (deleted_at, version_id))
+            if document_deleted:
+                self.db.execute("UPDATE documents SET deleted_at=?, updated_at=? WHERE id=?", (deleted_at, deleted_at, document_id))
+            else:
+                self.db.execute("UPDATE documents SET updated_at=? WHERE id=?", (now(), document_id))
+        return {
+            "deleted": True,
+            "document_id": document_id,
+            "version_id": version_id,
+            "version_no": row["version_no"],
+            "title": row["title"],
+            "remaining_versions": max(version_count - 1, 0),
+            "document_deleted": document_deleted,
+            "passages_deleted": int(row["passage_count"] or 0),
+            "task_snapshots_preserved": int(task_snapshot_count or 0),
+        }
 
     @_synchronised
     def list_cards(self) -> list[dict[str, Any]]:
@@ -715,12 +819,14 @@ class Storage:
                 "SELECT id,name,protocol,base_url,model,key_ref,active FROM provider_configs "
                 "ORDER BY active DESC, updated_at DESC"
             ).fetchall()]
-        return {"type": "law-workbench-backup", "schema_version": 1, "created_at": now(),
-                "includes_private": bool(include_private), "case_ids": sorted(selected),
-                "cases": exported_cases, "documents": documents, "case_records": case_records,
-                "cards": cards, "law_versions": law_versions, "scholar_books": scholar_books,
-                "scholar_passages": scholar_passages, "tasks": tasks,
-                "provider_configs": provider_configs, "contains_secrets": False}
+        backup = {"type": "law-workbench-backup", "schema_version": 1, "created_at": now(),
+                  "includes_private": bool(include_private), "case_ids": sorted(selected),
+                  "cases": exported_cases, "documents": documents, "case_records": case_records,
+                  "cards": cards, "law_versions": law_versions, "scholar_books": scholar_books,
+                  "scholar_passages": scholar_passages, "tasks": tasks,
+                  "provider_configs": provider_configs, "contains_secrets": False}
+        backup["integrity"] = {"algorithm": "sha256", "digest": _backup_digest(backup)}
+        return backup
 
     @_synchronised
     def restore_backup(self, payload: dict[str, Any], *, include_private: bool = False,
@@ -729,6 +835,13 @@ class Storage:
             raise ValueError("备份文件类型不正确")
         if int(payload.get("schema_version", 0)) != 1:
             raise ValueError("不支持的备份版本")
+        integrity = payload.get("integrity")
+        if not isinstance(integrity, dict):
+            raise ValueError("备份缺少完整性校验摘要")
+        if integrity.get("algorithm") != "sha256" or not isinstance(integrity.get("digest"), str):
+            raise ValueError("备份完整性校验摘要格式不正确")
+        if integrity["digest"] != _backup_digest(payload):
+            raise ValueError("备份完整性校验失败，拒绝恢复")
         if payload.get("contains_secrets"):
             raise ValueError("备份文件包含不允许恢复的密钥字段")
         selected = {str(value) for value in (case_ids or []) if str(value).strip()}
@@ -1081,8 +1194,8 @@ class Storage:
     @_synchronised
     def list_case_records(self, case_id: str | None = None) -> list[dict[str, Any]]:
         if case_id:
-            rows = self.db.execute("SELECT * FROM case_records WHERE case_id IS NULL OR case_id=? ORDER BY updated_at DESC", (case_id,)).fetchall()
+            rows = self.db.execute("SELECT r.* FROM case_records r LEFT JOIN documents d ON d.id=r.document_id WHERE d.deleted_at IS NULL AND (r.case_id IS NULL OR r.case_id=?) ORDER BY r.updated_at DESC", (case_id,)).fetchall()
         else:
-            rows = self.db.execute("SELECT * FROM case_records WHERE case_id IS NULL ORDER BY updated_at DESC").fetchall()
+            rows = self.db.execute("SELECT r.* FROM case_records r LEFT JOIN documents d ON d.id=r.document_id WHERE d.deleted_at IS NULL AND r.case_id IS NULL ORDER BY r.updated_at DESC").fetchall()
         return [dict(row) for row in rows]
 

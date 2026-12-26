@@ -267,13 +267,16 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         expect(self.page.locator("#caseSelect")).to_contain_text(name, timeout=8_000)
         self.page.locator("#caseSelect").select_option(label=name)
 
-    def _import_private_case_material(self, filename: str, title: str, text: str) -> None:
+    def _import_private_case_material(self, filename: str, title: str, text: str, *, expect_versioned: bool = False) -> None:
         path = Path(self.temp.name) / filename
         path.write_text(f"标题：{title}\n正文：{text}", encoding="utf-8")
         self.page.locator("#visibility").select_option("private")
         self.page.locator("#files").set_input_files(str(path))
         self.page.locator("#importForm button[type='submit']").click()
-        expect(self.page.locator("#importResult")).to_contain_text("导入 1 篇", timeout=8_000)
+        if expect_versioned:
+            expect(self.page.locator("#importResult")).to_contain_text("1", timeout=8_000)
+        else:
+            expect(self.page.locator("#importResult")).to_contain_text("导入 1 篇", timeout=8_000)
         expect(self.page.locator("#documents")).to_contain_text(title, timeout=8_000)
 
     def _search_browser_text(self, query: str, expected: str) -> None:
@@ -1063,6 +1066,71 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.assertNotIn("AUDIT_PRIVATE_BODY_TOKEN", serialized_audit)
         self.assertNotIn("audit-secret-key", serialized_audit)
         self.assertNotIn(question, serialized_audit)
+
+    def test_browser_backup_integrity_rejects_tampered_file(self) -> None:
+        material = self._write_text_fixture(
+            "backup-integrity.txt", "title: backup integrity material\nbody: BACKUP_INTEGRITY_ORIGINAL",
+        )
+        self.page.locator("#visibility").select_option("public")
+        self.page.locator("#files").set_input_files(material)
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_be_visible(timeout=8_000)
+
+        with self.page.expect_download(timeout=8_000) as download_info:
+            self.page.locator("#downloadBackup").click()
+        backup_path = download_info.value.path()
+        self.assertIsNotNone(backup_path)
+        backup = json.loads(Path(backup_path).read_text(encoding="utf-8"))
+        self.assertEqual(backup["integrity"]["algorithm"], "sha256")
+
+        backup["documents"][0]["title"] = "tampered backup material"
+        tampered_path = Path(self.temp.name) / "tampered-backup.json"
+        tampered_path.write_text(json.dumps(backup, ensure_ascii=False), encoding="utf-8")
+        self.page.locator("#restoreFile").set_input_files(str(tampered_path))
+        self.page.locator("#restoreBackup").click()
+        expect(self.page.locator("#backupResult")).to_be_visible(timeout=8_000)
+        self.assertNotEqual(self.page.locator("#backupResult").inner_text().strip(), "")
+        expect(self.page.locator("#documents")).to_contain_text("backup-integrity", timeout=8_000)
+        self.assertNotIn("tampered backup material", self.page.locator("#documents").inner_text())
+
+    def test_browser_his03_delete_session_and_material_version_with_impact_confirmation(self) -> None:
+        self._create_case("HIS-03 browser case")
+        self._import_private_case_material("his03.txt", "HIS-03 material", "HIS03_BROWSER_VERSION_ONE")
+        self._import_private_case_material("his03.txt", "HIS-03 material", "HIS03_BROWSER_VERSION_TWO", expect_versioned=True)
+        expect(self.page.locator("#documents [data-delete-version]")).to_have_count(2, timeout=8_000)
+        expect(self.page.locator("#documents [data-delete-version][data-version='2']")).to_have_count(1)
+
+        question = "Research HIS03_BROWSER_VERSION_TWO"
+        self._run_browser_research(question)
+        self.page.locator("#history [data-task]").first.click()
+        expect(self.page.locator("#researchResult")).to_contain_text("HIS03_BROWSER_VERSION_TWO", timeout=8_000)
+
+        version_dialog = []
+        self.page.once("dialog", lambda dialog: (version_dialog.append(dialog.message), dialog.accept()))
+        self.page.locator("#documents [data-delete-version][data-version='2']").click()
+        self.assertIn("HIS-03 material", version_dialog[0])
+        expect(self.page.locator("#documents [data-delete-version]")).to_have_count(1)
+        expect(self.page.locator("#documents [data-delete-version]")).to_have_attribute("data-version", "1")
+
+        version_dialog = []
+        self.page.once("dialog", lambda dialog: (version_dialog.append(dialog.message), dialog.accept()))
+        self.page.locator("#documents [data-delete-version]").click()
+        self.assertIn("HIS-03 material", version_dialog[0])
+        expect(self.page.locator("#documents")).to_contain_text("\u8fd8\u6ca1\u6709\u5df2\u5bfc\u5165\u8d44\u6599", timeout=8_000)
+
+        self.page.locator("#history [data-task]").first.click()
+        expect(self.page.locator("#researchResult")).to_contain_text("HIS03_BROWSER_VERSION_TWO", timeout=8_000)
+        task_dialog = []
+        self.page.once("dialog", lambda dialog: (task_dialog.append(dialog.message), dialog.dismiss()))
+        self.page.locator("#history [data-delete-task]").first.click()
+        self.assertIn(question, task_dialog[0])
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+        task_dialog = []
+        self.page.once("dialog", lambda dialog: (task_dialog.append(dialog.message), dialog.accept()))
+        self.page.locator("#history [data-delete-task]").first.click()
+        self.assertIn(question, task_dialog[0])
+        expect(self.page.locator("#history")).to_contain_text("\u8fd8\u6ca1\u6709\u5386\u53f2\u4efb\u52a1", timeout=8_000)
+
 
 if __name__ == "__main__":
     unittest.main()

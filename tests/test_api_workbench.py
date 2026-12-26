@@ -183,6 +183,34 @@ class WorkbenchApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("documents_added", payload["counts"])
 
+    def test_backup_integrity_digest_rejects_tampering_before_restore(self) -> None:
+        self.call("POST", "/api/import", {
+            "visibility": "public",
+            "files": [{"filename": "integrity.txt", "content": "标题：完整性资料\n正文：原始正文。"}],
+        })
+        status, raw, _ = self.call("GET", "/api/backup")
+        self.assertEqual(status, 200)
+        backup = json.loads(raw.decode("utf-8"))
+        self.assertEqual(backup["integrity"]["algorithm"], "sha256")
+        self.assertRegex(backup["integrity"]["digest"], r"^[0-9a-f]{64}$")
+
+        backup["documents"][0]["title"] = "篡改后的标题"
+        status, _, payload = self.call("POST", "/api/restore", {"backup": backup})
+        self.assertEqual(status, 400)
+        self.assertIn("完整性校验失败", payload["error"])
+        status, _, payload = self.call("GET", "/api/documents")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["title"] for item in payload["documents"]], ["完整性资料"])
+
+    def test_backup_without_integrity_digest_is_rejected(self) -> None:
+        status, raw, _ = self.call("GET", "/api/backup")
+        self.assertEqual(status, 200)
+        backup = json.loads(raw.decode("utf-8"))
+        del backup["integrity"]
+        status, _, payload = self.call("POST", "/api/restore", {"backup": backup})
+        self.assertEqual(status, 400)
+        self.assertIn("缺少完整性校验摘要", payload["error"])
+
     def test_complex_research_records_matched_writing_card(self) -> None:
         status, _, payload = self.call("POST", "/api/cards", {
             "name": "行政事实审查", "content": "按争点列出证据和反方依据。",
@@ -231,6 +259,51 @@ class WorkbenchApiTests(unittest.TestCase):
         status, _, response = self.call("GET", "/api/law-sources?law_name=%E5%85%AC%E5%8F%B8%E6%B3%95&on_date=2024-07-03&article=%E7%AC%AC%E4%BA%8C%E5%8D%81%E5%85%AB%E6%9D%A1")
         self.assertEqual(status, 200)
         self.assertEqual(response["source"]["status"], "missing_version")
+
+
+    def test_his03_soft_delete_hides_session_and_versions_preserves_snapshots(self) -> None:
+        status, _, payload = self.call("POST", "/api/cases", {"name": "HIS-03"})
+        self.assertEqual(status, 201)
+        case_id = payload["case"]["id"]
+        first = {"filename": "history.txt", "content": "title: history\n正文：HIS03_VERSION_ONE_TOKEN"}
+        status, _, payload = self.call("POST", "/api/import", {"case_id": case_id, "visibility": "private", "files": [first]})
+        self.assertEqual(status, 200)
+        document_id = payload["items"][0]["document_id"]
+        first_version_id = payload["items"][0]["version_id"]
+        second = {"filename": "history.txt", "content": "title: history\n正文：HIS03_VERSION_TWO_TOKEN"}
+        status, _, payload = self.call("POST", "/api/import", {"case_id": case_id, "visibility": "private", "files": [second]})
+        self.assertEqual(status, 200)
+        second_version_id = payload["items"][0]["version_id"]
+        status, _, payload = self.call("POST", "/api/research", {"case_id": case_id, "question": "HIS03_VERSION_TWO_TOKEN"})
+        self.assertEqual(status, 200)
+        task_id = payload["task"]["id"]
+        self.assertEqual(payload["task"]["citations"][0]["version_id"], second_version_id)
+
+        status, _, deleted = self.call("DELETE", f"/api/documents/{document_id}/versions/{second_version_id}?case_id={case_id}")
+        self.assertEqual(status, 200)
+        self.assertFalse(deleted["document_deleted"])
+        self.assertEqual(deleted["remaining_versions"], 1)
+        status, _, docs = self.call("GET", f"/api/documents?case_id={case_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(docs["documents"][0]["version_id"], first_version_id)
+        status, _, search = self.call("POST", "/api/search", {"q": "HIS03_VERSION_TWO_TOKEN", "case_id": case_id})
+        self.assertEqual(search["status"], "no_hit")
+        status, _, search = self.call("POST", "/api/search", {"q": "HIS03_VERSION_ONE_TOKEN", "case_id": case_id})
+        self.assertEqual(search["status"], "matched")
+
+        status, _, deleted = self.call("DELETE", f"/api/tasks/{task_id}?case_id={case_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(deleted["task"]["citations"][0]["version_id"], second_version_id)
+        status, _, tasks = self.call("GET", f"/api/tasks?case_id={case_id}")
+        self.assertEqual(tasks["tasks"], [])
+        status, _, _ = self.call("GET", f"/api/tasks/{task_id}?case_id={case_id}")
+        self.assertEqual(status, 404)
+
+        status, _, deleted = self.call("DELETE", f"/api/documents/{document_id}/versions/{first_version_id}?case_id={case_id}")
+        self.assertEqual(status, 200)
+        self.assertTrue(deleted["document_deleted"])
+        status, _, docs = self.call("GET", f"/api/documents?case_id={case_id}")
+        self.assertEqual(docs["documents"], [])
 
 
 if __name__ == "__main__":

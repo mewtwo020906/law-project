@@ -49,17 +49,17 @@ python platform/launch.py --check --no-browser
 - `GET /api/health`
 - `GET /api/info`
 - `GET /api/cases`，`POST /api/cases`
-- `GET /api/documents?case_id=...`
+- `GET /api/documents?case_id=...`，`DELETE /api/documents/<id>/versions/<version_id>` 查询资料并软删除版本
 - `GET /api/law-sources/status`，`GET /api/law-sources`，`POST /api/law-sources/query`，`POST /api/law-sources/register`
 - `GET /api/case-records?case_id=...`，`POST /api/case-records/import`
 - `GET /api/scholars`，`GET /api/scholars/books?scholar=...`，`POST /api/scholars/import`，`POST /api/scholars/search`
 - `GET /api/search?q=...`，`POST /api/search`
 - `POST /api/import`，JSON 结构为 `{"files":[{"filename":"a.txt","content_base64":"..."}],"case_id":null,"visibility":"public"}`
 - `POST /api/research`，JSON 结构为 `{"question":"...","case_id":null,"external_allowed":false,"external_confirmed":false,"law_name":null,"law_date":null,"law_article":null}`。提供法源字段时，S04 会按指定日期查询官方历史版本
-- `GET /api/tasks`，`GET /api/tasks/<id>`
+- `GET /api/tasks`，`GET /api/tasks/<id>`，`DELETE /api/tasks/<id>` 删除会话并保留软删除快照
 - `GET /api/cards`，`POST /api/cards`，`GET/POST/DELETE /api/cards/<id>` 用于保存和管理用户确认后的通用写法卡
 - `GET /api/backup?include_private=1&case_id=...` 下载 JSON 备份
-- `POST /api/restore` 合并恢复备份并校验正文 SHA-256
+- `POST /api/restore` 合并恢复备份并在写入前校验整包 SHA-256 和正文哈希
 - `GET /api/tasks/<id>/export`
 - `POST /api/provider`，`POST /api/provider/test`
 - `POST /api/chat` 保留基础 OpenAI 兼容聊天接口
@@ -88,7 +88,7 @@ python backend/cli.py --query "公司法" --case-id case_xxx
 python -m unittest discover -s tests -v
 ```
 
-当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、写法卡、S00–S09 流程、备份恢复、官方历史法源、案例元数据导入、限定学者检索与 PDF 页码、外发失败状态和 Word 导出。`tests/test_e2e_features.py` 使用真实 HTTP 服务串联三项功能和恢复后的再次查询。
+当前测试覆盖后端健康和聊天契约、资料导入与案件隔离、重复和版本、并发导入、无命中、写法卡、S00–S09 流程、备份恢复、官方历史法源、案例元数据导入、限定学者检索与 PDF 页码、外发失败状态和 Word 导出。`tests/test_e2e_features.py` 使用真实 HTTP 服务串联三项功能和恢复后的再次查询。 本阶段额外覆盖备份整包校验失败拒绝恢复、会话和资料版本软删除以及引用快照保留。
 
 浏览器联调需要本机安装 Playwright Python 包和 Chrome 或 Edge。安装测试依赖后运行：
 

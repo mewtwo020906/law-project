@@ -63,7 +63,8 @@ async function loadCases() {
 }
 async function loadDocuments() {
   const result = await api('/api/documents' + (caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''));
-  $('#documents').innerHTML = result.documents?.length ? result.documents.map(doc => `<div class="document-row"><strong>${esc(doc.title)}</strong><span>${esc(doc.category || '未分类')} · ${esc(doc.visibility === 'private' ? '私人案件资料' : '公开资料')} · v${esc(doc.version_no)}</span></div>`).join('') : '<p class="muted">还没有已导入资料。</p>';
+  $('#documents').innerHTML = result.documents?.length ? result.documents.map(doc => { const versions = doc.versions || [{id: doc.version_id, version_no: doc.version_no, filename: doc.filename}]; const versionActions = versions.map(version => `<button class="ghost" data-delete-version="${esc(version.id)}" data-document="${esc(doc.id)}" data-title="${esc(doc.title)}" data-version="${esc(version.version_no)}">\u5220\u9664 v${esc(version.version_no)}</button>`).join(''); return `<div class="document-row"><strong>${esc(doc.title)}</strong><span>${esc(doc.category || '\u672a\u5206\u7c7b')} ? ${esc(doc.visibility === 'private' ? '\u79c1\u4eba\u6848\u4ef6\u8d44\u6599' : '\u516c\u5f00\u8d44\u6599')} ? v${esc(doc.version_no)}${Number(doc.version_count || 1) > 1 ? ` ? \u5171 ${esc(doc.version_count)} \u4e2a\u7248\u672c` : ''}</span><div class="version-actions">${versionActions}</div></div>`; }).join('') : '<p class="muted">\u8fd8\u6ca1\u6709\u5df2\u5bfc\u5165\u8d44\u6599\u3002</p>';
+  document.querySelectorAll('[data-delete-version]').forEach((node) => node.addEventListener('click', () => deleteDocumentVersion(node)));
 }
 async function loadCaseRecords() {
   try {
@@ -92,9 +93,32 @@ async function importCases(event) {
 async function loadHistory() {
   try {
     const result = await api('/api/tasks' + (caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''));
-    $('#history').innerHTML = result.tasks?.length ? result.tasks.map(task => `<button class="history-item" data-task="${esc(task.id)}"><strong>${esc(task.question)}</strong><span>${esc(task.status)} · ${esc(task.updated_at)}</span></button>`).join('') : '<p class="muted">还没有历史任务。</p>';
+    $('#history').innerHTML = result.tasks?.length ? result.tasks.map(task => `<div class="history-item"><button class="history-open" data-task="${esc(task.id)}"><strong>${esc(task.question)}</strong><span>${esc(task.status)} · ${esc(task.updated_at)}</span></button><button class="ghost" data-delete-task="${esc(task.id)}" data-question="${esc(task.question)}">\u5220\u9664\u4f1a\u8bdd</button></div>`).join('') : '<p class="muted">\u8fd8\u6ca1\u6709\u5386\u53f2\u4efb\u52a1\u3002</p>';
     document.querySelectorAll('[data-task]').forEach((node) => node.addEventListener('click', () => openTask(node.dataset.task)));
+    document.querySelectorAll('[data-delete-task]').forEach((node) => node.addEventListener('click', () => deleteTask(node)));
   } catch (error) { $('#history').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
+}
+async function deleteTask(node) {
+  const id = node.dataset.deleteTask;
+  const question = node.dataset.question || '\u672a\u547d\u540d\u7814\u7a76';
+  if (!window.confirm(`\u5220\u9664\u4f1a\u8bdd\u201c${question}\u201d\uff1f\n\u5c06\u5220\u9664\u672c\u6b21\u7814\u7a76\u8bb0\u5f55\u548c\u72b6\u6001\uff0c\u4fdd\u7559\u8d44\u6599\u539f\u6587\u4e0e\u5f15\u7528\u5feb\u7167\u3002`)) return;
+  try {
+    await api('/api/tasks/' + encodeURIComponent(id) + (caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''), { method: 'DELETE' });
+    if (currentTask?.id === id) { currentTask = null; $('#researchResult').hidden = true; }
+    await loadHistory();
+  } catch (error) { alert('\u5220\u9664\u4f1a\u8bdd\u5931\u8d25\uff1a' + error.message); }
+}
+async function deleteDocumentVersion(node) {
+  const documentId = node.dataset.document;
+  const versionId = node.dataset.deleteVersion;
+  const title = node.dataset.title || '\u672a\u547d\u540d\u8d44\u6599';
+  const version = node.dataset.version || '?';
+  if (!window.confirm(`\u5220\u9664\u201c${title}\u201d\u7684\u7b2c ${version} \u7248\uff1f\n\u5982\u679c\u8fd9\u662f\u552f\u4e00\u7248\u672c\uff0c\u8d44\u6599\u6761\u76ee\u548c\u6848\u4f8b\u8bb0\u5f55\u4e5f\u4f1a\u5220\u9664\uff0c\u5df2\u6709\u7814\u7a76\u4e2d\u7684\u5f15\u7528\u5feb\u7167\u4ecd\u4f1a\u4fdd\u7559\u3002`)) return;
+  try {
+    await api(`/api/documents/${encodeURIComponent(documentId)}/versions/${encodeURIComponent(versionId)}${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}`, { method: 'DELETE' });
+    await loadDocuments();
+    await loadCaseRecords();
+  } catch (error) { alert('\u5220\u9664\u8d44\u6599\u7248\u672c\u5931\u8d25\uff1a' + error.message); }
 }
 async function openTask(id) {
   try {
