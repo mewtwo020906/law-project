@@ -38,6 +38,12 @@ class FailingProvider(FakeProvider):
         raise ProviderNotConfigured("模型密钥无效")
 
 
+class HallucinatingProvider(FakeProvider):
+    def chat(self, messages: list[dict], *, max_tokens: int = 1200) -> str:
+        self.last_messages = messages
+        return "The amount is 999999 yuan."
+
+
 class WorkbenchApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -158,6 +164,102 @@ class WorkbenchApiTests(unittest.TestCase):
         })
         self.assertEqual(status, 400)
         self.assertIn("预览", payload["error"])
+
+    def test_ai01_research_plan_can_be_previewed_and_edited(self) -> None:
+        question = "请分析行政处理的事实依据、法律适用、争点和反方论证并形成研究意见"
+        status, _, preview = self.call("POST", "/api/research/preview", {"question": question})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(preview["steps"]), 10)
+        self.assertEqual(preview["step_ids"], [f"S0{i}" for i in range(10)])
+
+        selected = ["S00", "S01", "S07", "S08"]
+        status, _, preview = self.call("POST", "/api/research/preview", {
+            "question": question, "steps": selected,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(preview["step_ids"], selected)
+        self.assertEqual(
+            [step["id"] for step in preview["steps"] if step["status"] == "skipped"],
+            ["S02", "S03", "S04", "S05", "S06", "S09"],
+        )
+
+        status, _, result = self.call("POST", "/api/research", {
+            "question": question, "steps": selected,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [step["id"] for step in result["task"]["steps"] if step["status"] != "skipped"],
+            selected,
+        )
+        status, _, payload = self.call("POST", "/api/research", {
+            "question": question, "steps": ["S99"],
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("未知研究步骤", payload["error"])
+
+    def test_ai01_material_scope_filters_preview_and_research(self) -> None:
+        status, _, payload = self.call("POST", "/api/import", {
+            "visibility": "public",
+            "files": [
+                {"filename": "scope-one.txt", "content": "SCOPE_TOKEN shared material one"},
+                {"filename": "scope-two.txt", "content": "SCOPE_TOKEN shared material two"},
+            ],
+        })
+        self.assertEqual(status, 200)
+        status, _, preview = self.call("POST", "/api/research/preview", {"question": "SCOPE_TOKEN"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(preview["materials"]), 2)
+        selected_id = preview["materials"][1]["passage_id"]
+        status, _, scoped = self.call("POST", "/api/research/preview", {
+            "question": "SCOPE_TOKEN", "material_ids": [selected_id],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["passage_id"] for item in scoped["materials"]], [selected_id])
+        status, _, result = self.call("POST", "/api/research", {
+            "question": "SCOPE_TOKEN", "material_ids": [selected_id],
+            "steps": ["S00", "S01", "S07", "S08"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual([item["passage_id"] for item in result["task"]["citations"]], [selected_id])
+        status, _, error_payload = self.call("POST", "/api/research", {
+            "question": "SCOPE_TOKEN", "material_ids": ["missing-passage"],
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("所选材料已变化", error_payload["error"])
+
+    def test_ai03_ai04_metadata_and_ai05_unsupported_fact_are_persisted(self) -> None:
+        self.call("POST", "/api/import", {
+            "visibility": "public",
+            "files": [{"filename": "grounded.txt", "content": "The source records 100000 yuan."}],
+        })
+        self.httpd.provider = HallucinatingProvider()
+        status, _, payload = self.call("POST", "/api/research", {
+            "question": "100000 yuan",
+            "external_allowed": True, "external_confirmed": True,
+        })
+        self.assertEqual(status, 200)
+        task = payload["task"]
+        self.assertEqual(task["status"], "blocked")
+        self.assertEqual(task["answer_meta"]["guard_status"], "blocked")
+        self.assertEqual(task["answer_meta"]["model_call_status"], "success")
+        self.assertTrue(task["answer_meta"]["local_facts"])
+        self.assertTrue(task["answer_meta"]["sources"])
+        self.assertTrue(task["answer_meta"]["external_materials"])
+        self.assertTrue(task["answer_meta"]["missing_data"])
+        self.assertIn("Unable to verify", task["answer"])
+
+    def test_ai04_external_answer_without_citation_is_pending(self) -> None:
+        self.call("POST", "/api/import", {
+            "visibility": "public",
+            "files": [{"filename": "citation.txt", "content": "A plain summary source."}],
+        })
+        status, _, payload = self.call("POST", "/api/research", {
+            "question": "Summarize the source.",
+            "external_allowed": True, "external_confirmed": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["task"]["answer_meta"]["citation_status"], "pending")
+        self.assertEqual(payload["task"]["answer_meta"]["guard_status"], "passed")
 
     def test_external_failure_marks_task_blocked(self) -> None:
         self.httpd.provider = FailingProvider()

@@ -474,6 +474,42 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         expect(restored_citations.nth(2)).to_contain_text("第3段")
         expect(restored_citations.nth(2)).to_contain_text("比例原则要求行政处理保持必要限度")
 
+    def test_browser_ai01_research_plan_can_be_edited_before_submit(self) -> None:
+        question = "Analyze administrative facts and legal application with evidence and counterarguments"
+        self.page.locator("#question").fill(question)
+        self.page.locator("#previewPlan").click()
+        expect(self.page.locator("#planSteps [data-plan-step]")).to_have_count(10, timeout=8_000)
+        self.page.locator("#planSteps [data-plan-step][value='S02']").uncheck()
+        self.page.locator("#planSteps [data-plan-step][value='S05']").uncheck()
+        self.page.locator("#researchForm button[type='submit']").click()
+        expect(self.page.locator("#researchResult")).to_contain_text("S02", timeout=8_000)
+        expect(self.page.locator("#researchResult .step-status.skipped")).to_have_count(6, timeout=8_000)
+
+    def test_browser_ai01_material_scope_can_be_edited_before_submit(self) -> None:
+        first = self._write_text_fixture(
+            "ai01-material-one.txt",
+            "标题：AI-01 first material\n正文：AI01_MATERIAL_SCOPE_TOKEN first passage.",
+        )
+        second = self._write_text_fixture(
+            "ai01-material-two.txt",
+            "标题：AI-01 second material\n正文：AI01_MATERIAL_SCOPE_TOKEN second passage.",
+        )
+        self.page.locator("#visibility").select_option("public")
+        self.page.locator("#files").set_input_files([first, second])
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_contain_text("导入 2 篇", timeout=8_000)
+
+        question = "AI01_MATERIAL_SCOPE_TOKEN"
+        self.page.locator("#question").fill(question)
+        self.page.locator("#previewPlan").click()
+        expect(self.page.locator("#planMaterials [data-plan-material]")).to_have_count(2, timeout=8_000)
+        self.page.locator("#planMaterials [data-plan-material]").nth(1).uncheck()
+        with self.page.expect_request(lambda request: "/api/research" in request.url and request.method == "POST") as request_info:
+            self.page.locator("#researchForm button[type='submit']").click()
+        payload = request_info.value.post_data_json
+        self.assertEqual(len(payload["material_ids"]), 1)
+        expect(self.page.locator("#researchResult .citation")).to_have_count(1, timeout=8_000)
+
     def test_browser_case_isolation_for_documents_search_and_research(self) -> None:
         self._create_case("案件甲")
         self._import_private_case_material(
@@ -722,6 +758,31 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         user_message = model_request["payload"]["messages"][-1]["content"]
         self.assertIn("SUCCESS_EXTERNAL_TOKEN", user_message)
         self.assertIn(question, user_message)
+
+    def test_browser_ai05_unsupported_external_fact_is_blocked_with_evidence_status(self) -> None:
+        model_server = self._start_model_server("The amount is 999999 yuan.")
+        self.backend.provider = ModelProvider(
+            base_url=self._model_base_url(model_server), model="guard-model",
+            api_key="guard-key", name="guard-provider",
+        )
+        material = self._write_text_fixture(
+            "grounded-amount.txt", "The source records 100000 yuan."
+        )
+        self.page.locator("#files").set_input_files(material)
+        self.page.locator("#visibility").select_option("public")
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_contain_text("1", timeout=8_000)
+
+        self.page.locator("#question").fill("100000 yuan")
+        self.page.locator("#externalAllowed").check()
+        self.page.locator("#previewExternal").click()
+        expect(self.page.locator("#externalManifest")).to_contain_text("100000 yuan", timeout=8_000)
+        self.page.locator("#externalConfirmed").check()
+        self.page.locator("#researchForm button[type='submit']").click()
+        expect(self.page.locator("#researchResult")).to_contain_text("Unable to verify", timeout=12_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("guard_status blocked")
+        expect(self.page.locator("#researchResult")).to_contain_text("citation_status pending")
+        expect(self.page.locator("#history")).to_contain_text("blocked", timeout=8_000)
 
     def test_browser_external_model_failure_preserves_blocked_task_and_citations(self) -> None:
         failing_provider = BrowserFailingProvider()

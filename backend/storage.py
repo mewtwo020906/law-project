@@ -179,7 +179,7 @@ class Storage:
           status TEXT NOT NULL, external_allowed INTEGER NOT NULL DEFAULT 0,
           external_confirmed INTEGER NOT NULL DEFAULT 0, answer TEXT, steps_json TEXT NOT NULL,
           citations_json TEXT NOT NULL, external_materials_json TEXT NOT NULL DEFAULT '[]',
-          error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
+          answer_meta_json TEXT NOT NULL DEFAULT '{}', error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
         );
         CREATE TABLE IF NOT EXISTS cards (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, content TEXT NOT NULL, source TEXT,
@@ -234,6 +234,8 @@ class Storage:
         task_columns = {row[1] for row in self.db.execute("PRAGMA table_info(tasks)").fetchall()}
         if "external_materials_json" not in task_columns:
             self.db.execute("ALTER TABLE tasks ADD COLUMN external_materials_json TEXT NOT NULL DEFAULT '[]'")
+        if "answer_meta_json" not in task_columns:
+            self.db.execute("ALTER TABLE tasks ADD COLUMN answer_meta_json TEXT NOT NULL DEFAULT '{}'")
         for table in ("documents", "document_versions", "tasks"):
             columns = {row[1] for row in self.db.execute(f"PRAGMA table_info({table})").fetchall()}
             if "deleted_at" not in columns:
@@ -531,18 +533,22 @@ class Storage:
             steps = [{"id": f"S0{i}", "name": name, "status": "pending"} for i, name in enumerate(
                 ["识别任务和案件边界", "本地资料检索", "事实与证据对照", "争点和反方审查", "引用与质量复核"], 0)]
         with self.db:
-            self.db.execute("""INSERT INTO tasks(id,case_id,question,status,external_allowed,external_confirmed,answer,steps_json,citations_json,external_materials_json,error,created_at,updated_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (task_id, case_id, question, "running", int(external_allowed),
+            self.db.execute("""INSERT INTO tasks(id,case_id,question,status,external_allowed,external_confirmed,answer,steps_json,citations_json,external_materials_json,answer_meta_json,error,created_at,updated_at)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (task_id, case_id, question, "running", int(external_allowed),
               int(external_confirmed), None, json.dumps(steps, ensure_ascii=False), "[]",
-              json.dumps(external_materials or [], ensure_ascii=False), None, created, created))
+              json.dumps(external_materials or [], ensure_ascii=False), "{}", None, created, created))
         return self._get_task_unscoped(task_id) or {}
 
     def _format_task(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
         if not row:
             return None
         item = dict(row)
-        for key in ("steps_json", "citations_json", "external_materials_json"):
-            item[key[:-5]] = json.loads(item.pop(key))
+        for key in ("steps_json", "citations_json", "external_materials_json", "answer_meta_json"):
+            raw = item.pop(key, "{}" if key == "answer_meta_json" else "[]")
+            try:
+                item[key[:-5]] = json.loads(raw)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                item[key[:-5]] = {} if key == "answer_meta_json" else []
         item["external_allowed"] = bool(item["external_allowed"])
         item["external_confirmed"] = bool(item["external_confirmed"])
         return item
@@ -554,17 +560,19 @@ class Storage:
     def finish_task(self, task_id: str, *, answer: str, citations: list[dict[str, Any]],
                     status: str = "completed", error: str | None = None,
                     steps: list[dict[str, Any]] | None = None,
-                    external_materials: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        stored_steps = self.db.execute("SELECT steps_json,external_materials_json FROM tasks WHERE id=?", (task_id,)).fetchone()
+                    external_materials: list[dict[str, Any]] | None = None,
+                    answer_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        stored_steps = self.db.execute("SELECT steps_json,external_materials_json,answer_meta_json FROM tasks WHERE id=?", (task_id,)).fetchone()
         parsed = steps if steps is not None else (json.loads(stored_steps[0]) if stored_steps else [])
         materials = external_materials if external_materials is not None else (json.loads(stored_steps[1]) if stored_steps else [])
+        metadata = answer_meta if answer_meta is not None else (json.loads(stored_steps[2]) if stored_steps and stored_steps[2] else {})
         if steps is None:
             for step in parsed:
                 step["status"] = "completed" if not error else "blocked"
         with self.db:
-            self.db.execute("UPDATE tasks SET status=?,answer=?,citations_json=?,steps_json=?,external_materials_json=?,error=?,updated_at=? WHERE id=?",
+            self.db.execute("UPDATE tasks SET status=?,answer=?,citations_json=?,steps_json=?,external_materials_json=?,answer_meta_json=?,error=?,updated_at=? WHERE id=?",
                             (status, answer, json.dumps(citations, ensure_ascii=False), json.dumps(parsed, ensure_ascii=False),
-                             json.dumps(materials, ensure_ascii=False), error, now(), task_id))
+                             json.dumps(materials, ensure_ascii=False), json.dumps(metadata, ensure_ascii=False), error, now(), task_id))
         return self._get_task_unscoped(task_id) or {}
 
     @_synchronised
@@ -1025,10 +1033,10 @@ class Storage:
                     continue
                 before = self.db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone()
                 self.db.execute("""INSERT OR IGNORE INTO tasks
-                    (id,case_id,question,status,external_allowed,external_confirmed,answer,steps_json,citations_json,external_materials_json,error,created_at,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (task_id, case_id, raw_task["question"], raw_task.get("status", "completed"),
+                    (id,case_id,question,status,external_allowed,external_confirmed,answer,steps_json,citations_json,external_materials_json,answer_meta_json,error,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (task_id, case_id, raw_task["question"], raw_task.get("status", "completed"),
                     int(bool(raw_task.get("external_allowed"))), int(bool(raw_task.get("external_confirmed"))), raw_task.get("answer"),
-                    raw_task.get("steps_json", "[]"), raw_task.get("citations_json", "[]"), raw_task.get("external_materials_json", "[]"), raw_task.get("error"),
+                    raw_task.get("steps_json", "[]"), raw_task.get("citations_json", "[]"), raw_task.get("external_materials_json", "[]"), raw_task.get("answer_meta_json", "{}"), raw_task.get("error"),
                     _clean(raw_task.get("created_at"), 80) or now(), _clean(raw_task.get("updated_at"), 80) or now()))
                 counts["tasks_added"] += int(before is None)
         return counts

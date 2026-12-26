@@ -4,6 +4,9 @@ const $ = (selector) => document.querySelector(selector);
 let currentTask = null;
 let externalManifestQuestion = '';
 let externalManifestMaterials = [];
+let researchPlanQuestion = '';
+let researchPlanSteps = [];
+let researchPlanMaterials = [];
 let currentProviderId = '';
 let providerCatalog = [];
 
@@ -135,8 +138,23 @@ function showTask(task) {
   const externalMarkup = task.external_allowed
     ? `<h3>外发材料清单</h3>${externalMaterials.length ? `<ol class="external-material-list">${externalMaterials.map(item => `<li><strong>${esc(item.title)} · ${esc(item.location)}</strong><span>${esc(item.source || '本地资料')} · ${esc(item.visibility === 'private' ? '私人案件资料' : '公开资料')}</span><p>${esc(item.excerpt || '')}</p></li>`).join('')}</ol>` : '<p class="muted">没有命中材料，本次未向外部模型发送原文。</p>'}`
     : '<h3>外发材料清单</h3><p class="muted">本次未开启外发，没有材料发送给外部模型。</p>';
+  const meta = task.answer_meta || {};
+  const sections = meta.sections || {};
+  const metaList = (items, empty = 'none') => Array.isArray(items) && items.length
+    ? `<ul>${items.map(item => `<li>${esc(item.text || item.title || item.excerpt || item.source || item)}</li>`).join('')}</ul>`
+    : `<p class="muted">${esc(empty)}</p>`;
+  const answerMetaMarkup = Object.keys(meta).length ? `<section class="answer-meta">
+    <h3>Answer evidence status</h3>
+    <p><strong>citation_status</strong> ${esc(meta.citation_status || 'not_required')} | <strong>guard_status</strong> ${esc(meta.guard_status || 'passed')} | <strong>model_call_status</strong> ${esc(meta.model_call_status || (task.external_allowed ? 'unknown' : 'not_requested'))}</p>
+    <h4>Material facts</h4>${metaList(meta.local_facts)}
+    <h4>Sources</h4>${metaList(meta.sources)}
+    <h4>External materials</h4>${metaList(meta.external_materials)}
+    <h4>Analysis</h4>${metaList(sections.analysis)}
+    <h4>Counterarguments</h4>${metaList(sections.counterarguments)}
+    <h4>Pending review</h4>${metaList(meta.missing_data, 'none')}
+  </section>` : '';
   $('#researchResult').hidden = false;
-  $('#researchResult').innerHTML = `<div class="result-head"><strong>${esc(task.status)}</strong><a class="button-link" href="${backend}/api/tasks/${encodeURIComponent(task.id)}/export${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}">下载 Word</a></div><pre>${esc(task.answer || '')}</pre>${stepMarkup}${externalMarkup}<h3>引用与原文回查</h3>${citations.length ? citations.map((c, i) => `<article class="citation"><strong>[${i + 1}] ${esc(c.title)} · ${esc(c.location)}</strong><p>${esc(c.text)}</p><small>${esc(c.url || c.source || '')} ${c.case_number ? '· ' + c.case_number : ''} ${c.court ? '· ' + c.court : ''} ${c.judgment_date ? '· ' + c.judgment_date : ''} · ${esc(c.verification || '待核实')}</small></article>`).join('') : '<p class="muted">没有可靠命中。</p>'}`;
+  $('#researchResult').innerHTML = `<div class="result-head"><strong>${esc(task.status)}</strong><a class="button-link" href="${backend}/api/tasks/${encodeURIComponent(task.id)}/export${caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''}">下载 Word</a></div><pre>${esc(task.answer || '')}</pre>${answerMetaMarkup}${stepMarkup}${externalMarkup}<h3>引用与原文回查</h3>${citations.length ? citations.map((c, i) => `<article class="citation"><strong>[${i + 1}] ${esc(c.title)} · ${esc(c.location)}</strong><p>${esc(c.text)}</p><small>${esc(c.url || c.source || '')} ${c.case_number ? '· ' + c.case_number : ''} ${c.court ? '· ' + c.court : ''} ${c.judgment_date ? '· ' + c.judgment_date : ''} · ${esc(c.verification || '待核实')}</small></article>`).join('') : '<p class="muted">没有可靠命中。</p>'}`;
 }
 function renderExternalManifest(materials, question) {
   const node = $('#externalManifest');
@@ -147,12 +165,46 @@ function renderExternalManifest(materials, question) {
     ? `<strong>本次拟发送 ${materials.length} 条材料</strong><ol>${materials.map(item => `<li><strong>${esc(item.title)} · ${esc(item.location)}</strong><span>${esc(item.source || '本地资料')} · ${esc(item.visibility === 'private' ? '私人案件资料' : '公开资料')}</span><p>${esc(item.excerpt || '')}</p></li>`).join('')}</ol>`
     : '<strong>本次没有命中材料</strong><p>不会向外部模型发送原文。</p>';
 }
+function selectedResearchStepIds() {
+  return [...document.querySelectorAll('[data-plan-step]:checked')].map(node => node.value);
+}
+function selectedResearchMaterialIds() {
+  return [...document.querySelectorAll('[data-plan-material]:checked')].map(node => node.value);
+}
+function renderResearchPlan(steps, question, materials = []) {
+  researchPlanQuestion = question;
+  researchPlanSteps = steps || [];
+  researchPlanMaterials = materials || [];
+  const node = $('#researchPlan');
+  const stepsNode = $('#planSteps');
+  const materialsNode = $('#planMaterials');
+  node.hidden = false;
+  stepsNode.innerHTML = researchPlanSteps.map(step => `<label class="plan-step"><input type="checkbox" data-plan-step value="${esc(step.id)}" ${step.status !== 'skipped' ? 'checked' : ''}><span><strong>${esc(step.id)} ${esc(step.name)}</strong><small>${esc(step.status === 'skipped' ? '\u81ea\u52a8\u8ba1\u5212\u672a\u9009\u62e9' : '\u5c06\u6267\u884c')}</small></span></label>`).join('');
+  materialsNode.innerHTML = researchPlanMaterials.length ? researchPlanMaterials.map(item => `<label class="plan-material"><input type="checkbox" data-plan-material value="${esc(item.passage_id)}" checked><span><strong>${esc(item.title)} · ${esc(item.location)}</strong><small>${esc(item.visibility === 'private' ? '\u79c1\u4eba\u6848\u4ef6\u8d44\u6599' : '\u516c\u5f00\u8d44\u6599')} · ${esc(item.excerpt || '')}</small></span></label>`).join('') : '<p class="muted">\u5f53\u524d\u95ee\u9898\u6ca1\u6709\u547d\u4e2d\u53ef\u7528\u8d44\u6599</p>';
+}
+async function previewResearchPlan() {
+  const question = $('#question').value.trim();
+  if (!question) return false;
+  const node = $('#researchPlan');
+  node.hidden = false;
+  $('#planSteps').textContent = '\u6b63\u5728\u751f\u6210\u7814\u7a76\u8ba1\u5212\u2026';
+  try {
+    const result = await api('/api/research/preview', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question, case_id: caseId() || null}) });
+    renderResearchPlan(result.steps || [], question, result.materials || []);
+    return true;
+  } catch (error) {
+    $('#planSteps').innerHTML = `<p class="error-text">\u8ba1\u5212\u751f\u6210\u5931\u8d25\uff1a${esc(error.message)}</p>`;
+    return false;
+  }
+}
 async function previewExternalMaterials() {
   const question = $('#question').value.trim();
   if (!question) return alert('请先填写研究问题');
   const node = $('#externalManifest'); node.hidden = false; node.textContent = '正在生成拟外发材料清单…';
   try {
-    const result = await api('/api/research/preview', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null}) });
+    const payload = {question, case_id: caseId() || null};
+    if (researchPlanQuestion === question && researchPlanMaterials.length) payload.material_ids = selectedResearchMaterialIds();
+    const result = await api('/api/research/preview', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
     renderExternalManifest(result.materials || [], question);
   } catch (error) { node.textContent = '清单生成失败：' + error.message; }
 }
@@ -165,7 +217,7 @@ async function readFile(file) {
   });
 }
 $('#refresh').addEventListener('click', checkHealth);
-$('#caseSelect').addEventListener('change', () => { externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; loadDocuments(); loadCaseRecords(); loadHistory(); loadAudit(); $('#scopeHint').textContent = caseId() ? '当前检索公开资料和本案私人资料' : '当前只检索公开资料'; });
+$('#caseSelect').addEventListener('change', () => { externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; researchPlanQuestion = ''; researchPlanSteps = []; researchPlanMaterials = []; $('#researchPlan').hidden = true; loadDocuments(); loadCaseRecords(); loadHistory(); loadAudit(); $('#scopeHint').textContent = caseId() ? '当前检索公开资料和本案私人资料' : '当前只检索公开资料'; });
 $('#newCase').addEventListener('click', async () => {
   const name = prompt('案件名称');
   if (!name?.trim()) return;
@@ -200,7 +252,8 @@ $('#lawForm').addEventListener('submit', (event) => { event.preventDefault(); lo
 $('#caseImportForm').addEventListener('submit', importCases);
 $('#externalAllowed').addEventListener('change', () => { $('#externalNotice').hidden = !$('#externalAllowed').checked; $('#confirmWrap').hidden = !$('#externalAllowed').checked; externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; });
 $('#previewExternal').addEventListener('click', previewExternalMaterials);
-$('#question').addEventListener('input', () => { externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; });
+$('#question').addEventListener('input', () => { externalManifestQuestion = ''; externalManifestMaterials = []; $('#externalManifest').hidden = true; researchPlanQuestion = ''; researchPlanSteps = []; researchPlanMaterials = []; $('#researchPlan').hidden = true; });
+$('#previewPlan').addEventListener('click', previewResearchPlan);
 $('#researchForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const question = $('#question').value.trim();
@@ -209,6 +262,9 @@ $('#researchForm').addEventListener('submit', async (event) => {
   const button = event.submitter;
   button.disabled = true; button.textContent = '研究中…';
   try {
+    const planIds = selectedResearchStepIds();
+    const materialIds = selectedResearchMaterialIds();
+    const planPayload = researchPlanQuestion === question && planIds.length ? {steps: planIds, material_ids: materialIds} : {};
     if ($('#externalAllowed').checked && externalManifestQuestion !== question) {
       await previewExternalMaterials();
       alert('请先核对拟外发材料清单，再次点击开始研究');
@@ -217,7 +273,7 @@ $('#researchForm').addEventListener('submit', async (event) => {
     const lawName = $('#lawName').value.trim();
     const lawDate = $('#lawDate').value;
     const lawArticle = $('#lawArticle').value.trim();
-    const result = await api('/api/research', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null, external_allowed: $('#externalAllowed').checked, external_confirmed: $('#externalConfirmed').checked, ...(externalManifestQuestion === question ? {external_material_ids: externalManifestMaterials.map(item => item.passage_id).filter(Boolean)} : {}), ...(lawName && lawDate ? {law_name: lawName, law_date: lawDate, law_article: lawArticle || null} : {})}) });
+    const result = await api('/api/research', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question, case_id: caseId() || null, ...planPayload, external_allowed: $('#externalAllowed').checked, external_confirmed: $('#externalConfirmed').checked, ...(externalManifestQuestion === question ? {external_material_ids: externalManifestMaterials.map(item => item.passage_id).filter(Boolean)} : {}), ...(lawName && lawDate ? {law_name: lawName, law_date: lawDate, law_article: lawArticle || null} : {})}) });
     showTask(result.task); await loadHistory(); await loadAudit();
   } catch (error) { $('#researchResult').hidden = false; $('#researchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; await loadAudit(); } finally { button.disabled = false; button.textContent = '开始研究'; }
 });

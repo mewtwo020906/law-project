@@ -19,6 +19,7 @@ try:
     from .research_flow import execute as execute_research_flow, new_steps as research_steps
     from .scholar_mode import ScholarMode
     from .official_sources import OfficialSourceAdapter
+    from .answer_guard import build_answer_metadata
 except ImportError:
     from exporter import export_docx
     from model_provider import ModelProvider, ProviderNotConfigured
@@ -26,6 +27,7 @@ except ImportError:
     from research_flow import execute as execute_research_flow, new_steps as research_steps
     from scholar_mode import ScholarMode
     from official_sources import OfficialSourceAdapter
+    from answer_guard import build_answer_metadata
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.4.0"
@@ -93,6 +95,24 @@ def _external_material_manifest(citations: list[dict], *, case_id: str | None = 
             "verification": citation.get("verification") or "待核实：请回读保存的原文版本",
         })
     return manifest
+
+
+def _apply_material_scope(result: dict, data: dict) -> dict:
+    """Filter a case-scoped search result to the user-selected passages."""
+    if "material_ids" not in data and "selected_material_ids" not in data:
+        return result
+    selected = data.get("material_ids", data.get("selected_material_ids"))
+    if not isinstance(selected, list):
+        raise ValueError("material_ids 必须是数组")
+    selected_ids = [str(value).strip() for value in selected if str(value).strip()]
+    available = {str(hit.get("passage_id")): hit for hit in result.get("hits", [])}
+    unknown = [value for value in selected_ids if value not in available]
+    if unknown:
+        raise ValueError("所选材料已变化，请重新生成资料范围")
+    scoped = dict(result)
+    scoped["hits"] = [available[value] for value in selected_ids]
+    scoped["status"] = "matched" if scoped["hits"] else "no_hit"
+    return scoped
 
 
 class ApiHandler(BaseHTTPRequestHandler):
@@ -331,7 +351,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if not isinstance(question, str) or not question.strip():
                     raise ValueError("question_required")
                 case_id = data.get("case_id")
-                result = self.app.storage.search(question.strip(), case_id=case_id, limit=10)
+                preview_steps = research_steps(question.strip(), data.get("steps") if "steps" in data else None)
+                result = _apply_material_scope(
+                    self.app.storage.search(question.strip(), case_id=case_id, limit=10), data,
+                )
                 citations = [{"title": h["title"], "text": h["text"], "location": h["location"],
                               "source": h.get("source"), "url": h.get("url"),
                               "document_id": h["document_id"], "passage_id": h["passage_id"],
@@ -339,6 +362,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                               "verification": h.get("verification") or "待核实：请回读保存的原文版本"}
                              for h in result.get("hits", [])]
                 self._json(200, {"ok": True, "materials": _external_material_manifest(citations, case_id=case_id),
+                                 "steps": preview_steps,
+                                 "step_ids": [step["id"] for step in preview_steps if step["status"] != "skipped"],
                                  "case_id": case_id, "query": question.strip()})
                 return
             if route == "/api/law-sources/query":
@@ -356,8 +381,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if external_allowed and not external_confirmed:
                     raise ValueError("开启外发前必须确认接收方、用途和材料范围")
                 case_id = data.get("case_id")
-                selected_steps = research_steps(question.strip())
-                result = self.app.storage.search(question, case_id=case_id, limit=10)
+                requested_steps = data.get("steps") if "steps" in data else None
+                selected_steps = research_steps(question.strip(), requested_steps)
+                result = _apply_material_scope(
+                    self.app.storage.search(question, case_id=case_id, limit=10), data,
+                )
                 citations = [{"title": h["title"], "text": h["text"], "location": h["location"], "source": h.get("source"), "url": h.get("url"), "document_id": h["document_id"], "version_id": h["version_id"], "passage_id": h["passage_id"], "case_record_id": h.get("case_record_id"), "case_number": h.get("case_number"), "court": h.get("court"), "judgment_date": h.get("judgment_date"), "body_status": h.get("body_status"), "visibility": h.get("visibility"), "case_id": h.get("case_id"), "verification": h.get("verification") or "待核实：请回读保存的原文版本"} for h in result.get("hits", [])]
                 external_materials = _external_material_manifest(citations, case_id=case_id) if external_allowed else []
                 preview_ids = data.get("external_material_ids")
@@ -370,13 +398,34 @@ class ApiHandler(BaseHTTPRequestHandler):
                 law_source = None
                 if data.get("law_name") and data.get("law_date"):
                     law_source = self.app.official_sources.query(data["law_name"], data["law_date"], data.get("law_article"))
-                steps, answer, flow_status = execute_research_flow(question.strip(), result, case_id=case_id, cards=cards, law_source=law_source)
+                steps, answer, flow_status = execute_research_flow(
+                    question.strip(), result, case_id=case_id, cards=cards, law_source=law_source,
+                    selected_steps=requested_steps,
+                )
+                local_answer = answer
+                answer_meta = build_answer_metadata(
+                    question=question.strip(), answer=local_answer, citations=citations,
+                    external_materials=[], local_answer=local_answer,
+                )
                 if external_allowed and external_confirmed:
                     context = "\n".join(item["excerpt"] for item in external_materials)
                     call_started = time.perf_counter()
                     provider_status = self.app.provider.status()
                     try:
-                        answer = self.app.provider.chat([{"role": "system", "content": "你是法律研究助手，只能基于提供的本地材料回答，明确标注待核实内容。"}, {"role": "user", "content": f"问题：{question}\n本地材料：\n{context}"}], max_tokens=1600)
+                        answer = self.app.provider.chat(
+                            [{"role": "system", "content": "Use only supplied materials. Cite key facts with [1] or [passage_id:xxx]. Mark unsupported amounts, dates, case numbers, law versions, and entities as pending instead of inventing them."},
+                             {"role": "user", "content": f"Question: {question}\nMaterials:\n{context}"}],
+                            max_tokens=1600,
+                        )
+                        answer_meta = build_answer_metadata(question=question.strip(), answer=answer, citations=citations, external_materials=external_materials, local_answer=local_answer, model_call_status="success")
+                        if answer_meta.get("guard_status") == "blocked":
+                            missing = answer_meta.get("missing_data") or ["external facts require verification"]
+                            answer = "Unable to verify key facts. Please supplement or verify: " + "; ".join(str(item) for item in missing)
+                            flow_status = "blocked"
+                            for step in steps:
+                                if step["id"] == "S07":
+                                    step["status"] = "blocked"
+                                    step["reason"] = "External answer contains unsupported key facts"
                     except ProviderNotConfigured as error:
                         self.app.storage.record_audit_event(
                             event_type="external_model_call", task_id=task["id"], case_id=case_id,
@@ -388,9 +437,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                             if step["id"] == "S07":
                                 step["status"] = "blocked"
                                 step["reason"] = "外部模型服务不可用"
+                        failure_meta = build_answer_metadata(
+                            question=question.strip(), answer=local_answer, citations=citations,
+                            external_materials=external_materials, local_answer=local_answer,
+                            model_call_status="failed",
+                        )
                         self.app.storage.finish_task(task["id"], answer="", citations=citations,
                                                      status="blocked", error=str(error), steps=steps,
-                                                     external_materials=external_materials)
+                                                     external_materials=external_materials, answer_meta=failure_meta)
                         raise
                     self.app.storage.record_audit_event(
                         event_type="external_model_call", task_id=task["id"], case_id=case_id,
@@ -400,7 +454,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                     )
                 finished = self.app.storage.finish_task(task["id"], answer=answer, citations=citations,
                                                        status=flow_status, steps=steps,
-                                                       external_materials=external_materials)
+                                                       external_materials=external_materials,
+                                                       answer_meta=answer_meta)
                 self._json(200, {"ok": True, "task": finished, "search": result})
                 return
             if route == "/api/cards":

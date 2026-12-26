@@ -12,7 +12,7 @@
 - 浏览器测试命令  `python -m unittest tests.test_browser_e2e -v`
 - macOS 原生联调命令  `python -m unittest tests.test_macos_chrome_e2e -v`
 - HTTP 串联测试命令  `python -m unittest tests.test_e2e_features -v`
-- 本轮完整结果  81 项测试发现，80 项通过，1 项因当前 Windows 环境跳过，浏览器测试 17 项，平台兼容性测试 3 项
+- Test run: 94 tests discovered, 93 passed, 1 macOS-native test skipped on Windows. Browser E2E includes 20 tests and platform compatibility includes 3 tests.
 
 ## 实际操作和结果
 
@@ -63,3 +63,12 @@
 ## 未通过项
 
 本次运行没有失败项。macOS 原生 smoke test 因当前操作系统为 Windows 跳过。没有安装 Playwright 或没有可用 Chrome/Edge 的环境会跳过可选浏览器测试，后端和 HTTP 端到端测试仍可运行。模型成功调用、错误分类和超时证据使用本地确定性假服务，未连接真实第三方供应商。配置持久化只保存非敏感元数据和不含秘密的密钥引用，后端重启后需要重新输入 API 密钥。
+
+
+## AI-01 to AI-05 evidence
+
+- AI-01 editable research plan: browser test `test_browser_ai01_research_plan_can_be_edited_before_submit`, plus API tests for step editing and material passage scope.
+- AI-02 selected material and call state: material manifests are rendered before external confirmation, and `answer_meta.model_call_status` records `not_requested`, `success`, or `failed`.
+- AI-03 structured answer evidence: `answer_meta` separates `local_facts`, `sources`, `external_materials`, `claims`, and `missing_data`, and the result page displays the evidence status.
+- AI-04 citation back-check: unbound claims are stored with `citation_status=pending` and remain visible for review.
+- AI-05 unsupported fact guard: browser test `test_browser_ai05_unsupported_external_fact_is_blocked_with_evidence_status` verifies an invented amount becomes a blocked task while citations are preserved.

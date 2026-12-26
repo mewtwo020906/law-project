@@ -53,8 +53,32 @@ def plan(question: str) -> list[str]:
     return ["S00", "S01", "S07", "S08"]
 
 
-def new_steps(question: str) -> list[dict[str, Any]]:
-    selected = set(plan(question))
+def resolve_step_ids(question: str, selected_steps: list[Any] | None = None) -> list[str]:
+    """Resolve an automatic plan or a user-edited list of workflow steps.
+
+    The API accepts either step ids or objects containing an ``id`` field. The
+    label and status are always regenerated locally so callers cannot inject
+    arbitrary workflow state into a saved task.
+    """
+    if selected_steps is None:
+        return plan(question)
+    if not isinstance(selected_steps, list):
+        raise ValueError("steps 必须是数组")
+    resolved: list[str] = []
+    for item in selected_steps:
+        step_id = item.get("id") if isinstance(item, dict) else item
+        step_id = str(step_id).strip() if step_id is not None else ""
+        if step_id not in STEP_NAMES:
+            raise ValueError(f"未知研究步骤：{step_id or '空值'}")
+        if step_id not in resolved:
+            resolved.append(step_id)
+    if not resolved:
+        raise ValueError("至少选择一个研究步骤")
+    return resolved
+
+
+def new_steps(question: str, selected_steps: list[Any] | None = None) -> list[dict[str, Any]]:
+    selected = set(resolve_step_ids(question, selected_steps))
     steps: list[dict[str, Any]] = []
     for step_id, name in STEP_NAMES.items():
         if step_id in selected:
@@ -74,9 +98,10 @@ def _mark(step: dict[str, Any], status: str, reason: str, output: str = "") -> N
 
 def execute(question: str, result: dict[str, Any], *, case_id: str | None = None,
             cards: list[dict[str, Any]] | None = None,
-            law_source: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], str, str]:
+            law_source: dict[str, Any] | None = None,
+            selected_steps: list[Any] | None = None) -> tuple[list[dict[str, Any]], str, str]:
     """Execute the local portion of S00-S09 and return steps, answer, status."""
-    steps = new_steps(question)
+    steps = new_steps(question, selected_steps)
     by_id = {step["id"]: step for step in steps}
     hits = result.get("hits", []) if isinstance(result, dict) else []
     matched = result.get("status") == "matched"
@@ -125,6 +150,13 @@ def execute(question: str, result: dict[str, Any], *, case_id: str | None = None
             _mark(by_id["S09"], "completed", "已查询当前本地资料库", f"命中 {len(hits)} 条")
         else:
             _mark(by_id["S09"], "skipped", "问题未要求查询已有知识")
+
+    selected_ids = set(resolve_step_ids(question, selected_steps))
+    for step in steps:
+        if step["id"] not in selected_ids:
+            step["status"] = "skipped"
+            step["reason"] = "not selected in edited plan"
+            step.pop("finished_at", None)
 
     lines = ["研究草稿（S00-S09 本地流程）", "", f"问题：{question}", "", "流程记录："]
     for step in steps:

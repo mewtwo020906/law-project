@@ -106,3 +106,11 @@ python -m unittest tests.test_macos_chrome_e2e -v
 
 这是按需求文档完成的下一阶段开发。官方历史法源当前通过已授权官方接口或已核验记录接入，未授权时不会自动联网，也不会绕过登录或验证码。案例导入是用户提供文件后的半自动识别流程，尚未连接需要授权的人民法院案例库。限定学者模式只使用用户导入并明确勾选的著作，尚未实现模型自动生成的完整学术论证。当前 S00–S09 在本机资料范围内执行确定性步骤，缺少法源或案例时会标为 blocked，不用现行法或近似材料替代。外部模型调用会发送选中的本地命中片段，用户需要在开启外发前完成确认。当前研究结果是带原文引用的草稿，必须由用户或律师复核，不自动作出法律决定或对外发送。
 
+
+## AI-01 to AI-05
+
+The current stage includes an editable research plan and material scope. `POST /api/research/preview` returns `steps`, `step_ids`, and a material manifest. The browser can deselect workflow steps or passages, and the final research request persists the selected scope.
+
+Research results persist `answer_meta` with local material facts, legal sources, external materials, claims, citation status, pending review items, and model call status. The external answer guard checks amounts, dates, case numbers, law versions, and named entities against the question and supplied sources. Unsupported concrete facts block the task and preserve the local citations. Missing citations remain explicitly pending for review.
+
+Coverage includes API tests, direct guard unit tests, and Chrome browser E2E tests for editable plans, material scope, citation metadata, and unsupported external facts.
