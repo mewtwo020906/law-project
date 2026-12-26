@@ -148,6 +148,30 @@ class WorkbenchApiTests(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(secret.encode("utf-8"), path.read_bytes())
 
+    def test_provider_key_can_be_cleared_without_removing_metadata(self) -> None:
+        secret = "clear-key-api-secret"
+        status, _, payload = self.call("POST", "/api/provider", {
+            "name": "clear-key-provider", "base_url": "https://provider.example/v1",
+            "model": "clear-model", "api_key": secret,
+        })
+        self.assertEqual(status, 200)
+        provider_id = payload["provider_id"]
+        status, _, cleared = self.call("POST", "/api/provider/clear-key", {"provider_id": provider_id})
+        self.assertEqual(status, 200)
+        self.assertTrue(cleared["key_cleared"])
+        self.assertFalse(cleared["provider"]["configured"])
+        self.assertNotIn(secret, json.dumps(cleared, ensure_ascii=False))
+        status, _, providers = self.call("GET", "/api/providers")
+        self.assertEqual(status, 200)
+        config = next(item for item in providers["providers"] if item["id"] == provider_id)
+        self.assertEqual(config["name"], "clear-key-provider")
+        self.assertEqual(config["base_url"], "https://provider.example/v1")
+        self.assertEqual(config["model"], "clear-model")
+        self.assertEqual(config["key_ref"], "")
+        status, _, failure = self.call("POST", "/api/provider/test", {})
+        self.assertEqual(status, 503)
+        self.assertNotIn(secret, json.dumps(failure, ensure_ascii=False))
+
     def test_provider_connection_test_reports_provider_error(self) -> None:
         self.httpd.provider = FailingProvider()
         status, _, payload = self.call("POST", "/api/provider/test", {})

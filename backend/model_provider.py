@@ -39,6 +39,11 @@ class ModelProvider:
             "error": self.last_error,
         }
 
+    def clear_api_key(self) -> None:
+        """Forget the in-memory credential without changing provider metadata."""
+        self.api_key = ""
+        self.last_error = None
+
     def _check(self) -> None:
         if self.protocol != "openai_compatible":
             raise ProviderNotConfigured("当前只支持 OpenAI 兼容协议，后续可增加供应商适配器")

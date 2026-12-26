@@ -509,6 +509,26 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "provider_id": config["id"],
                                  "provider": {**self.app.provider.status(), "provider_id": config["id"]}})
                 return
+            if route == "/api/provider/clear-key":
+                provider_id = data.get("provider_id") or self.app.active_provider_id
+                if not isinstance(provider_id, str) or not provider_id.strip():
+                    raise ValueError("provider_id 必填")
+                config = self.app.storage.clear_provider_key_ref(provider_id)
+                if not config:
+                    self._json(404, {"ok": False, "error": "供应商配置不存在"})
+                    return
+                provider = self.app.providers.get(provider_id)
+                if provider is None and provider_id == self.app.active_provider_id:
+                    provider = self.app.provider
+                if provider is not None:
+                    provider.clear_api_key()
+                status = provider.status() if provider is not None else {
+                    "configured": False, "provider": config["name"], "protocol": config["protocol"],
+                    "model": config["model"], "base_url": config["base_url"], "error": None,
+                }
+                self._json(200, {"ok": True, "provider_id": provider_id, "key_cleared": True,
+                                 "provider": {**status, "provider_id": provider_id}})
+                return
             if route == "/api/providers/switch":
                 provider_id = data.get("provider_id")
                 if not isinstance(provider_id, str) or not provider_id.strip():

@@ -12,7 +12,7 @@
 - 浏览器测试命令  `python -m unittest tests.test_browser_e2e -v`
 - macOS 原生联调命令  `python -m unittest tests.test_macos_chrome_e2e -v`
 - HTTP 串联测试命令  `python -m unittest tests.test_e2e_features -v`
-- Test run: 116 tests discovered, 114 passed, 2 tests skipped on Windows. Browser E2E includes 32 tests and platform compatibility includes 3 tests.
+- Test run: 118 tests discovered, 116 passed, 2 tests skipped on Windows. Browser E2E includes 33 tests and platform compatibility includes 3 tests.
 
 ## 实际操作和结果
 
@@ -28,6 +28,7 @@
 | 限定学者检索 | 只勾选“行政法论”，检索“行政裁量”，类型选“原话” | 只返回“行政法论”，不出现“证据法专题” | 通过 |
 | 内容类型检索 | 只勾选“证据法专题”，检索“证明责任”，类型选“转述” | 返回“证据法专题”和“转述”标记，不出现“行政法论” | 通过 |
 | 供应商配置和连接测试 | 在设置面板填写本地 OpenAI 兼容地址、模型和 API 密钥，提交连接测试 | 页面显示连接测试成功和模型名，本地假服务收到 `/v1/chat/completions`、正确模型和鉴权头，密钥未写入 SQLite | 通过 |
+| 密钥引用清除 | 配置供应商后点击“清除密钥引用”，确认弹窗后重新读取状态 | 显示密钥已清除，供应商名称、地址和模型保留，不能再调用模型 | 通过 |
 | 多供应商切换和配置持久化 | 配置供应商 A、B，分别连接测试，刷新页面并在同一 SQLite 上启动第二个后端 | 下拉列表保留两套名称、协议、地址和模型名，切换后状态栏显示对应模型，`key_ref` 为不含秘密的内存引用，API 密钥未写入数据库 | 通过 |
 | 供应商错误分类 | 模拟 401、model_not_found、429、invalid_endpoint 和网络连接失败 | 页面分别显示密钥错误、模型不存在、额度不足或请求过频、地址错误和网络连接失败，响应不会显示假模型答案 | 通过 |
 | 重启后密钥重新输入 | 使用同一 SQLite 启动第二个后端，检查配置后重新输入密钥并连接测试 | 配置名称和模型保留，密钥输入框为空，重新输入后连接测试和 `/api/chat` 恢复成功，密钥仍不落盘 | 通过 |

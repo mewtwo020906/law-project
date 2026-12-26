@@ -39,6 +39,7 @@ python platform/launch.py --check --no-browser
 - 案例半自动导入识别案号、法院、裁判日期、来源和正文状态，摘要或链接记录会保留为待补全文并排除在正文检索之外
 - 限定学者模式只检索用户导入且明确勾选的著作，分开标记原话、转述和本案推演，并保留版本和页码定位
 - 外发开关默认关闭。开启时必须由使用者确认材料范围，模型失败会将任务标为 blocked
+- 设置页支持清除当前供应商的内存密钥和非敏感引用，清除后需要重新输入
 - 可编辑 Word 草稿导出，引用和待核实状态随结果写入
 - 重开网页后可查看历史任务
 - 历史任务可按关键词、创建日期范围和当前案件筛选
@@ -64,6 +65,7 @@ python platform/launch.py --check --no-browser
 - `POST /api/restore` 合并恢复备份并在写入前校验整包 SHA-256 和正文哈希
 - `GET /api/tasks/<id>/export`
 - `POST /api/provider`，`POST /api/provider/test`
+- `POST /api/provider/clear-key` 清除当前或指定供应商的内存密钥和密钥引用
 - `POST /api/chat` 保留基础 OpenAI 兼容聊天接口
 - `POST /api/echo` 用于链路检查
 

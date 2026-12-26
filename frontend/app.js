@@ -393,6 +393,18 @@ $('#providerForm').addEventListener('submit', async (event) => {
     node.textContent = '连接测试成功'; await loadProviders(); await checkHealth();
   } catch (error) { node.textContent = '连接失败：' + error.message; }
 });
+$('#clearProviderKey').addEventListener('click', async () => {
+  const providerId = currentProviderId || $('#providerSelect').value;
+  const node = $('#providerResult');
+  if (!providerId) { node.textContent = '\u8bf7\u5148\u9009\u62e9\u5df2\u4fdd\u5b58\u7684\u4f9b\u5e94\u5546'; return; }
+  if (!window.confirm('\u786e\u5b9a\u6e05\u9664\u5f53\u524d\u4f9b\u5e94\u5546\u7684\u5bc6\u94a5\u5f15\u7528\u5417\uff1f\u6e05\u9664\u540e\u9700\u8981\u91cd\u65b0\u8f93\u5165\u5bc6\u94a5\u624d\u80fd\u8c03\u7528\u6a21\u578b\u3002')) return;
+  try {
+    await api('/api/provider/clear-key', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({provider_id: providerId}) });
+    $('#providerKey').value = '';
+    node.textContent = '\u5bc6\u94a5\u5df2\u6e05\u9664\uff0c\u8bf7\u91cd\u65b0\u8f93\u5165';
+    await loadProviders(); await checkHealth();
+  } catch (error) { node.textContent = '\u6e05\u9664\u5bc6\u94a5\u5931\u8d25\uff1a' + error.message; }
+});
 $('#providerSelect').addEventListener('change', () => {
   currentProviderId = $('#providerSelect').value;
   const provider = providerCatalog.find(item => item.id === currentProviderId);

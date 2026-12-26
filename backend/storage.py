@@ -318,6 +318,26 @@ class Storage:
         return dict(row)
 
     @_synchronised
+    def clear_provider_key_ref(self, provider_id: str) -> dict[str, Any] | None:
+        """Remove the non-secret credential reference for one provider."""
+        provider_id = _clean(provider_id, 120) or ""
+        row = self.db.execute(
+            "SELECT id FROM provider_configs WHERE id=?", (provider_id,)
+        ).fetchone()
+        if not row:
+            return None
+        with self.db:
+            self.db.execute(
+                "UPDATE provider_configs SET key_ref='', updated_at=? WHERE id=?",
+                (now(), provider_id),
+            )
+        row = self.db.execute(
+            "SELECT id,name,protocol,base_url,model,key_ref,active,created_at,updated_at "
+            "FROM provider_configs WHERE id=?", (provider_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    @_synchronised
     def record_audit_event(self, *, event_type: str, task_id: str | None = None,
                            case_id: str | None = None, provider: str | None = None,
                            model: str | None = None, status: str,

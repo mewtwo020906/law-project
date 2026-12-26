@@ -1267,6 +1267,33 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         database_bytes = b"".join(path.read_bytes() for path in Path(self.temp.name).glob("browser.sqlite*"))
         self.assertNotIn("browser-secret-key".encode("utf-8"), database_bytes)
 
+    def test_browser_provider_key_can_be_cleared(self) -> None:
+        model_server = self._start_model_server("clear key connection")
+        connection_text = "".join(chr(code) for code in (0x8fde, 0x63a5, 0x6d4b, 0x8bd5, 0x6210, 0x529f))
+        cleared_text = "".join(chr(code) for code in (0x5bc6, 0x94a5, 0x5df2, 0x6e05, 0x9664))
+        unconfigured_text = "".join(chr(code) for code in (0x5916, 0x90e8, 0x6a21, 0x578b, 0x672a, 0x914d, 0x7f6e))
+        self.page.locator("details.settings summary").click()
+        self.page.locator("#providerName").fill("clear-key-browser-provider")
+        self.page.locator("#providerUrl").fill(self._model_base_url(model_server))
+        self.page.locator("#providerModel").fill("clear-key-model")
+        self.page.locator("#providerKey").fill("clear-key-browser-secret")
+        with self.page.expect_response(lambda response: "/api/provider/test" in response.url and response.request.method == "POST"):
+            self.page.locator("#providerForm button[type='submit']").click()
+        expect(self.page.locator("#providerResult")).to_have_text(connection_text, timeout=8_000)
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        with self.page.expect_response(lambda response: "/api/provider/clear-key" in response.url and response.request.method == "POST"):
+            self.page.locator("#clearProviderKey").click()
+        expect(self.page.locator("#providerResult")).to_contain_text(cleared_text, timeout=8_000)
+        expect(self.page.locator("#providerKey")).to_have_value("")
+        expect(self.page.locator("#statusDetail")).to_have_text(unconfigured_text, timeout=8_000)
+        providers = self.page.evaluate(
+            """async backend => await (await fetch(backend + '/api/providers')).json()""",
+            self.backend_url,
+        )
+        config = next(item for item in providers["providers"] if item["name"] == "clear-key-browser-provider")
+        self.assertEqual(config["key_ref"], "")
+        self.assertEqual(len(model_server.received), 1)
+
     def test_browser_restart_requires_key_reentry_before_model_call(self) -> None:
         model_server = self._start_model_server("重启后密钥恢复成功")
         self.page.locator("details.settings summary").click()

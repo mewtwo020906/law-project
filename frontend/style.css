@@ -87,6 +87,8 @@ button:disabled { cursor: wait; opacity: .6; }
 .settings summary { cursor: pointer; font-weight: 700; }
 .provider-form { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; margin-top: 15px; }
 .provider-form input:last-of-type { grid-column: 1 / -1; }
+.provider-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 9px; }
+.provider-actions .muted { flex: 1 1 220px; }
 .provider-form div { align-items: center; display: flex; gap: 12px; }
 .error-text { color: #ae4242; }
 footer { color: #75827e; font-size: 13px; margin-top: 24px; }
