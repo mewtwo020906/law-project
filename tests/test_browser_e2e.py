@@ -360,6 +360,49 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
             else:
                 os.environ["LAW_CODE_DIR"] = previous
 
+    def test_browser_law_code_manifest_reports_multiple_partial_files(self) -> None:
+        root = Path(self.temp.name) / "multiple-partial-law-code"
+        root.mkdir()
+        for name in ("chapter-a.txt", "chapter-b.txt", "chapter-c.txt"):
+            (root / name).write_text(name, encoding="utf-8")
+        previous = os.environ.get("LAW_CODE_DIR")
+        os.environ["LAW_CODE_DIR"] = str(root)
+        try:
+            with patch("law_code_manifest._file_digest", side_effect=OSError("permission denied")):
+                self.page.locator("#refreshLawCode").click()
+                expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u90e8\u5206\u6587\u4ef6\u4e0d\u53ef\u8bfb", timeout=8_000)
+                expect(self.page.locator("#lawCodeManifest")).to_contain_text("skipped_files=3")
+                expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(0)
+        finally:
+            if previous is None:
+                os.environ.pop("LAW_CODE_DIR", None)
+            else:
+                os.environ["LAW_CODE_DIR"] = previous
+
+    def test_browser_law_code_manifest_retries_after_transient_partial_read(self) -> None:
+        root = Path(self.temp.name) / "retry-law-code"
+        root.mkdir()
+        for name in ("retry-a.txt", "retry-b.txt"):
+            (root / name).write_text(name, encoding="utf-8")
+        previous = os.environ.get("LAW_CODE_DIR")
+        os.environ["LAW_CODE_DIR"] = str(root)
+        try:
+            with patch("law_code_manifest._file_digest", side_effect=OSError("temporary read failure")):
+                self.page.locator("#refreshLawCode").click()
+                expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u90e8\u5206\u6587\u4ef6\u4e0d\u53ef\u8bfb", timeout=8_000)
+                expect(self.page.locator("#lawCodeManifest")).to_contain_text("skipped_files=2")
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u5df2\u8bfb\u53d6", timeout=8_000)
+            expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(2)
+            expect(self.page.locator("#lawCodeManifest")).to_contain_text("retry-a.txt")
+            expect(self.page.locator("#lawCodeManifest")).to_contain_text("retry-b.txt")
+            expect(self.page.locator("#lawCodeManifest")).not_to_contain_text("skipped_files=2")
+        finally:
+            if previous is None:
+                os.environ.pop("LAW_CODE_DIR", None)
+            else:
+                os.environ["LAW_CODE_DIR"] = previous
+
     def test_browser_law_code_manifest_refresh_failure_is_visible(self) -> None:
         def fail_manifest(route) -> None:
             route.fulfill(
