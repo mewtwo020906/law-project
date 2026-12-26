@@ -58,6 +58,7 @@ class MacOSChromeNativeEndToEndTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="workbench-macos-e2e-") as directory:
             environment = os.environ.copy()
             environment["WORKBENCH_DB_PATH"] = str(Path(directory) / "macos-browser.sqlite")
+            environment.pop("LAW_CODE_DIR", None)
             previous_environment = os.environ.copy()
             os.environ.update(environment)
             try:
@@ -79,7 +80,19 @@ class MacOSChromeNativeEndToEndTests(unittest.TestCase):
                         page = browser.new_page(viewport={"width": 1280, "height": 1600})
                         url = f"http://127.0.0.1:{frontend_port}/index.html?backend={quote(backend_url, safe='')}"
                         page.goto(url, wait_until="networkidle")
-                        expect(page.locator("#status")).to_have_text("后端已连接", timeout=8_000)
+                        expect(page.locator("#status")).to_have_text("\u540e\u7aef\u5df2\u8fde\u63a5", timeout=8_000)
+                        expect(page.locator("#lawCodeStatus")).to_contain_text("\u672a\u914d\u7f6e", timeout=8_000)
+                        source = Path(directory) / "macos-native.txt"
+                        source.write_text("MACOS_NATIVE_TOKEN", encoding="utf-8")
+                        page.locator("#files").set_input_files(str(source))
+                        page.locator("#importForm button[type='submit']").click()
+                        expect(page.locator("#importResult")).to_contain_text("\u5bfc\u5165 1", timeout=8_000)
+                        page.locator("#searchInput").fill("MACOS_NATIVE_TOKEN")
+                        page.locator("#searchForm button[type='submit']").click()
+                        expect(page.locator("#searchResult")).to_contain_text("MACOS_NATIVE_TOKEN", timeout=8_000)
+                        page.reload(wait_until="networkidle")
+                        expect(page.locator("#status")).to_have_text("\u540e\u7aef\u5df2\u8fde\u63a5", timeout=8_000)
+                        expect(page.locator("#documents")).to_contain_text("macos-native", timeout=8_000)
                         self.assertIn("backend=", page.url)
                     finally:
                         browser.close()

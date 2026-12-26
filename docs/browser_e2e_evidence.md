@@ -48,7 +48,7 @@
 | 引用回查 | 研究完成后逐条查看三条引用，刷新页面并从历史任务重新打开 | 每条引用仍显示标题、段落位置、原文摘要和待核状态 | 通过 |
 | 备份整包完整性校验 | 下载带 `integrity.algorithm=sha256` 的备份后篡改资料标题，再尝试恢复 | 恢复前拒绝写入并显示校验失败，原资料保持不变 | 通过 |
 | 会话和资料版本软删除 | 在同一资料的两个版本和一条历史任务上分别取消、确认删除 | 弹窗显示影响范围，版本删除保留其他版本，唯一版本隐藏资料条目，任务引用快照仍可回查 | 通过 |
-| macOS Chrome 原生 smoke | 在 macOS 执行 `python -m unittest tests.test_macos_chrome_e2e -v`，由 `platform/launch.py` 启动分离前后端并打开本机 Google Chrome | 测试会验证后端状态和前端 `backend` 参数。当前 Windows 环境安全跳过，未宣称原生 macOS 通过 | 待 macOS 环境执行 |
+| macOS Chrome 原生 smoke | 在 macOS 执行 `python -m unittest tests.test_macos_chrome_e2e -v`，由 `platform/launch.py` 启动分离前后端并打开本机 Google Chrome | 测试会验证后端状态、法律代码清单未配置状态、资料导入、原文检索、重载后的资料持久化和前端 `backend` 参数。当前 Windows 环境安全跳过，未宣称原生 macOS 通过 | 待 macOS 环境执行 |
 
 ## 端到端 HTTP 证据
 
@@ -58,7 +58,7 @@
 
 浏览器测试会从 Windows 常见 Chrome 或 Edge 路径、macOS 的 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` 路径，以及常见 Linux 路径启动浏览器。前端使用相对静态资源路径和 URL 参数传入后端地址，未绑定 Windows 专属路径。启动器会对后端 URL 做编码，macOS Chrome 可直接使用同一启动命令。当前执行环境为 Windows，因此 macOS Chrome 需要在对应系统上按同一命令再次运行以获得原生运行证据。
 
-`tests/test_macos_chrome_e2e.py` 会在 macOS 上设置临时 SQLite 路径，通过 `platform/launch.py` 启动真实分离的后端和静态前端，再使用本机 Chrome 应用打开页面并检查“后端已连接”。当前 Windows 执行结果为安全跳过，未将路径兼容性检查计作 macOS 原生运行证据。
+`tests/test_macos_chrome_e2e.py` 会在 macOS 上设置临时 SQLite 路径，通过 `platform/launch.py` 启动真实分离的后端和静态前端，再使用本机 Chrome 应用打开页面并验证连接、法律代码清单初始状态、资料导入、原文检索以及重载后的资料持久化。当前 Windows 执行结果为安全跳过，未将路径兼容性检查计作 macOS 原生运行证据。
 
 ## 未通过项
 
