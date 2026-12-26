@@ -376,6 +376,41 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         finally:
             self.page.unroute("**/api/law-code/manifest", fail_manifest)
 
+    def test_browser_law_code_manifest_recovers_after_refresh_failure(self) -> None:
+        root = Path(self.temp.name) / "recover-law-code"
+        root.mkdir()
+        (root / "recovered.txt").write_text("recovered source", encoding="utf-8")
+        previous = os.environ.get("LAW_CODE_DIR")
+        os.environ["LAW_CODE_DIR"] = str(root)
+
+        def fail_manifest(route) -> None:
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body='{"ok": false, "error": "temporary manifest failure"}',
+            )
+
+        route_active = True
+        self.page.route("**/api/law-code/manifest", fail_manifest)
+        try:
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u6cd5\u5f8b\u4ee3\u7801\u6e05\u5355\u8bfb\u53d6\u5931\u8d25", timeout=8_000)
+            self.page.unroute("**/api/law-code/manifest", fail_manifest)
+            route_active = False
+
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u5df2\u8bfb\u53d6", timeout=8_000)
+            expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(1)
+            expect(self.page.locator("#lawCodeManifest")).to_contain_text("recovered.txt")
+            expect(self.page.locator("#lawCodeManifest")).not_to_contain_text("temporary manifest failure")
+        finally:
+            if route_active:
+                self.page.unroute("**/api/law-code/manifest", fail_manifest)
+            if previous is None:
+                os.environ.pop("LAW_CODE_DIR", None)
+            else:
+                os.environ["LAW_CODE_DIR"] = previous
+
     def test_browser_flows_for_sources_cases_and_restricted_scholar(self) -> None:
         # Official source UI queries both historical versions and surfaces a
         # missing version warning without substituting the newer text.
