@@ -48,6 +48,7 @@ python platform/launch.py --check --no-browser
 
 - `GET /api/health`
 - `GET /api/info`
+- `GET /api/law-code/manifest` returns the optional read-only legal-code file manifest
 - `GET /api/cases`，`POST /api/cases`
 - `GET /api/documents?case_id=...`，`DELETE /api/documents/<id>/versions/<version_id>` 查询资料并软删除版本
 - `GET /api/law-sources/status`，`GET /api/law-sources`，`POST /api/law-sources/query`，`POST /api/law-sources/register`
@@ -118,3 +119,10 @@ Coverage includes API tests, direct guard unit tests, and Chrome browser E2E tes
 ## AI-06 failure handling
 
 Provider HTTP failures, timeouts, malformed JSON, and invalid chat-completion shapes are classified as blocked model calls. Completed local search steps and citations remain stored in the task. The provider adapter does not retry these calls automatically.
+
+
+## AC-12 law-code manifest
+
+The optional legal-code directory is configured with the `LAW_CODE_DIR` environment variable. `GET /api/law-code/manifest` returns a read-only manifest containing each regular file's relative POSIX path, byte size, UTC modification time, SHA-256 digest, and an aggregate digest. The same manifest is exposed in `GET /api/info`.
+
+The adapter never writes, copies, moves, or caches files in that directory. Symbolic links are skipped, and file contents are never returned. If `LAW_CODE_DIR` is unset, the manifest reports `not_configured` and performs no scan.

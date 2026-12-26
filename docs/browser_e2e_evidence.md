@@ -12,7 +12,7 @@
 - 浏览器测试命令  `python -m unittest tests.test_browser_e2e -v`
 - macOS 原生联调命令  `python -m unittest tests.test_macos_chrome_e2e -v`
 - HTTP 串联测试命令  `python -m unittest tests.test_e2e_features -v`
-- Test run: 102 tests discovered, 101 passed, 1 macOS-native test skipped on Windows. Browser E2E includes 21 tests and platform compatibility includes 3 tests.
+- Test run: 103 tests discovered, 102 passed, 1 macOS-native test skipped on Windows. Browser E2E includes 21 tests and platform compatibility includes 3 tests.
 
 ## 实际操作和结果
 
@@ -79,3 +79,8 @@
 - Provider unit tests exercise HTTP failure, timeout, malformed JSON, and invalid `choices` response shapes.
 - API tests verify each failure leaves the task `blocked`, preserves completed S00/S01 steps and citations, and performs one model call.
 - Browser E2E test `test_browser_ai06_response_format_error_preserves_blocked_task_and_citations` verifies a malformed OpenAI-compatible response, blocked history, retained citation, and no retry.
+
+
+## AC-12 evidence
+
+The backend test `test_law_code_manifest_is_read_only_and_changes_when_source_changes` creates a temporary nested directory, verifies deterministic relative paths, file size, UTC modification time, per-file SHA-256 and aggregate digest, then changes a source file and verifies that only the next manifest digest changes. The test also reads the source directory after both calls to confirm that the adapter did not write or copy anything. An unset `LAW_CODE_DIR` is reported as `not_configured`.

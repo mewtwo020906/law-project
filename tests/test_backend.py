@@ -7,11 +7,15 @@ Run from the repository root with ``python -m unittest discover -s tests``.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import threading
+import tempfile
 import unittest
+from unittest.mock import patch
 from urllib import error, request
 
 
@@ -98,6 +102,32 @@ class BackendApiTests(unittest.TestCase):
         status, payload = self.get_json("/api/info")
         self.assertEqual(status, 200)
         self.assertTrue(payload["law_read_only"])
+        self.assertTrue(payload["law_code"]["read_only"])
+        self.assertIn(payload["law_code"]["status"], {"not_configured", "missing", "ready", "partial", "invalid", "unavailable"})
+
+    def test_law_code_manifest_is_read_only_and_changes_when_source_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "chapter.txt").write_text("first", encoding="utf-8")
+            (root / "nested").mkdir()
+            (root / "nested" / "appendix.md").write_text("appendix", encoding="utf-8")
+            with patch.dict(os.environ, {"LAW_CODE_DIR": str(root)}, clear=False):
+                status, payload = self.get_json("/api/law-code/manifest")
+                self.assertEqual(status, 200)
+                manifest = payload["manifest"]
+                self.assertTrue(manifest["read_only"])
+                self.assertEqual(manifest["status"], "ready")
+                self.assertEqual(manifest["total_files"], 2)
+                self.assertEqual([item["path"] for item in manifest["files"]], ["chapter.txt", "nested/appendix.md"])
+                self.assertEqual(manifest["files"][0]["size"], 5)
+                self.assertEqual(manifest["files"][0]["sha256"], hashlib.sha256(b"first").hexdigest())
+                self.assertTrue(manifest["files"][0]["modified_at"].endswith("+00:00"))
+                first_digest = manifest["digest"]
+                (root / "chapter.txt").write_text("changed", encoding="utf-8")
+                status, payload = self.get_json("/api/law-code/manifest")
+                self.assertEqual(status, 200)
+                self.assertNotEqual(payload["manifest"]["digest"], first_digest)
+                self.assertEqual((root / "chapter.txt").read_text(encoding="utf-8"), "changed")
 
     def test_echo_returns_json_object(self) -> None:
         status, payload = self.post_json("/api/echo", {"hello": "世界", "n": 3})

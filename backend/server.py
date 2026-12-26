@@ -20,6 +20,7 @@ try:
     from .scholar_mode import ScholarMode
     from .official_sources import OfficialSourceAdapter
     from .answer_guard import build_answer_metadata
+    from .law_code_manifest import build_law_code_manifest
 except ImportError:
     from exporter import export_docx
     from model_provider import ModelProvider, ProviderNotConfigured
@@ -28,6 +29,7 @@ except ImportError:
     from scholar_mode import ScholarMode
     from official_sources import OfficialSourceAdapter
     from answer_guard import build_answer_metadata
+    from law_code_manifest import build_law_code_manifest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.4.0"
@@ -203,9 +205,13 @@ class ApiHandler(BaseHTTPRequestHandler):
             if route == "/api/info":
                 self._json(200, {"ok": True, "service": "backend", "project": "cross-platform-workbench",
                                  "law_read_only": True, "project_root": str(PROJECT_ROOT),
+                                 "law_code": build_law_code_manifest(),
                                  "provider": {**self.app.provider.status(), "provider_id": self.app.active_provider_id},
                                  "api_version": VERSION,
-                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "official_historical_sources", "case_import", "scholar_mode", "docx_export", "external_material_manifest", "soft_delete", "backup_integrity"]})
+                                 "features": ["import", "search", "case_isolation", "research_tasks", "research_flow_s00_s09", "writing_cards", "backup_restore", "official_historical_sources", "case_import", "scholar_mode", "docx_export", "external_material_manifest", "soft_delete", "backup_integrity", "law_code_manifest"]})
+                return
+            if route == "/api/law-code/manifest":
+                self._json(200, {"ok": True, "manifest": build_law_code_manifest()})
                 return
             if route == "/api/cases":
                 self._json(200, {"ok": True, "cases": self.app.storage.list_cases()})
