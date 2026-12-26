@@ -342,6 +342,58 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
             else:
                 os.environ["LAW_CODE_DIR"] = previous
 
+    def test_browser_law_code_manifest_reports_not_configured(self) -> None:
+        previous = os.environ.pop("LAW_CODE_DIR", None)
+        try:
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u672a\u914d\u7f6e", timeout=8_000)
+            expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(0)
+            expect(self.page.locator("#lawCodeManifest")).to_contain_text("\u6ca1\u6709\u53ef\u663e\u793a\u7684\u6587\u4ef6\u6458\u8981")
+        finally:
+            if previous is not None:
+                os.environ["LAW_CODE_DIR"] = previous
+
+    def test_browser_law_code_manifest_reports_invalid_file_path(self) -> None:
+        invalid = Path(self.temp.name) / "law-code-file.txt"
+        invalid.write_text("not a directory", encoding="utf-8")
+        previous = os.environ.get("LAW_CODE_DIR")
+        os.environ["LAW_CODE_DIR"] = str(invalid)
+        try:
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u76ee\u5f55\u65e0\u6548", timeout=8_000)
+            expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(0)
+            expect(self.page.locator("#lawCodeManifest")).to_contain_text("\u6ca1\u6709\u53ef\u663e\u793a\u7684\u6587\u4ef6\u6458\u8981")
+        finally:
+            if previous is None:
+                os.environ.pop("LAW_CODE_DIR", None)
+            else:
+                os.environ["LAW_CODE_DIR"] = previous
+
+    def test_browser_law_code_manifest_skips_symlink_and_keeps_regular_files(self) -> None:
+        root = Path(self.temp.name) / "symlink-law-code"
+        root.mkdir()
+        (root / "regular.txt").write_text("regular source", encoding="utf-8")
+        outside = Path(self.temp.name) / "outside-law-code.txt"
+        outside.write_text("SYMLINK_SECRET", encoding="utf-8")
+        try:
+            (root / "linked.txt").symlink_to(outside)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"symlink creation unavailable: {error}")
+        previous = os.environ.get("LAW_CODE_DIR")
+        os.environ["LAW_CODE_DIR"] = str(root)
+        try:
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u5df2\u8bfb\u53d6", timeout=8_000)
+            expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(1)
+            expect(self.page.locator("#lawCodeManifest")).to_contain_text("regular.txt")
+            self.assertNotIn("linked.txt", self.page.locator("#lawCodeManifest").inner_text())
+            self.assertNotIn("SYMLINK_SECRET", self.page.locator("#lawCodeManifest").inner_text())
+        finally:
+            if previous is None:
+                os.environ.pop("LAW_CODE_DIR", None)
+            else:
+                os.environ["LAW_CODE_DIR"] = previous
+
     def test_browser_law_code_manifest_reports_partial_files(self) -> None:
         root = Path(self.temp.name) / "partial-law-code"
         root.mkdir()
