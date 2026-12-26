@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import quote
 import importlib.util
 import zipfile
@@ -325,6 +326,55 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
                 os.environ.pop("LAW_CODE_DIR", None)
             else:
                 os.environ["LAW_CODE_DIR"] = previous
+
+    def test_browser_law_code_manifest_reports_missing_directory(self) -> None:
+        missing = Path(self.temp.name) / "missing-law-code"
+        previous = os.environ.get("LAW_CODE_DIR")
+        os.environ["LAW_CODE_DIR"] = str(missing)
+        try:
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u76ee\u5f55\u4e0d\u5b58\u5728", timeout=8_000)
+            expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(0)
+            expect(self.page.locator("#lawCodeManifest")).to_contain_text("\u6ca1\u6709\u53ef\u663e\u793a\u7684\u6587\u4ef6\u6458\u8981")
+        finally:
+            if previous is None:
+                os.environ.pop("LAW_CODE_DIR", None)
+            else:
+                os.environ["LAW_CODE_DIR"] = previous
+
+    def test_browser_law_code_manifest_reports_partial_files(self) -> None:
+        root = Path(self.temp.name) / "partial-law-code"
+        root.mkdir()
+        (root / "chapter.txt").write_text("partial source", encoding="utf-8")
+        previous = os.environ.get("LAW_CODE_DIR")
+        os.environ["LAW_CODE_DIR"] = str(root)
+        try:
+            with patch("law_code_manifest._file_digest", side_effect=OSError("permission denied")):
+                self.page.locator("#refreshLawCode").click()
+                expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u90e8\u5206\u6587\u4ef6\u4e0d\u53ef\u8bfb", timeout=8_000)
+                expect(self.page.locator("#lawCodeManifest")).to_contain_text("skipped_files=1")
+                expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(0)
+        finally:
+            if previous is None:
+                os.environ.pop("LAW_CODE_DIR", None)
+            else:
+                os.environ["LAW_CODE_DIR"] = previous
+
+    def test_browser_law_code_manifest_refresh_failure_is_visible(self) -> None:
+        def fail_manifest(route) -> None:
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body='{"ok": false, "error": "simulated manifest refresh failure"}',
+            )
+
+        self.page.route("**/api/law-code/manifest", fail_manifest)
+        try:
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u6cd5\u5f8b\u4ee3\u7801\u6e05\u5355\u8bfb\u53d6\u5931\u8d25", timeout=8_000)
+            expect(self.page.locator("#lawCodeManifest")).to_contain_text("simulated manifest refresh failure")
+        finally:
+            self.page.unroute("**/api/law-code/manifest", fail_manifest)
 
     def test_browser_flows_for_sources_cases_and_restricted_scholar(self) -> None:
         # Official source UI queries both historical versions and surfaces a
