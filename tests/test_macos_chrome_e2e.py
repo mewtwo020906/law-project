@@ -1,4 +1,4 @@
-"""Native macOS Chrome smoke test for the separated launcher.
+"""Native macOS Chrome integration test for the separated launcher.
 
 This test is intentionally skipped on other operating systems.  On macOS it
 starts the same backend and static frontend used by ``platform/launch.py`` and
@@ -9,10 +9,13 @@ not download a browser or claim native evidence when Chrome is unavailable.
 from __future__ import annotations
 
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import socket
 import sys
 import tempfile
+import threading
 import unittest
 from urllib.parse import quote
 import zipfile
@@ -44,6 +47,30 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+class MacOSModelHandler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        size = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(size).decode("utf-8"))
+        self.server.received.append({"path": self.path, "payload": payload, "headers": dict(self.headers)})
+        body = json.dumps({"choices": [{"message": {"content": "MACOS_EXTERNAL_TOKEN external model success"}}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args) -> None:
+        return
+
+
+class MacOSModelServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def __init__(self, server_address) -> None:
+        super().__init__(server_address, MacOSModelHandler)
+        self.received: list[dict] = []
+
+
 @unittest.skipUnless(
     sys.platform == "darwin" and sync_playwright is not None and MACOS_CHROME_PATH is not None,
     "requires macOS, Playwright, and an installed native Chrome executable",
@@ -56,6 +83,9 @@ class MacOSChromeNativeEndToEndTests(unittest.TestCase):
             frontend_port = _free_port()
         backend_url = f"http://127.0.0.1:{backend_port}"
         processes = []
+        model_server = MacOSModelServer(("127.0.0.1", 0))
+        model_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
+        model_thread.start()
         with tempfile.TemporaryDirectory(prefix="workbench-macos-e2e-") as directory:
             environment = os.environ.copy()
             environment["WORKBENCH_DB_PATH"] = str(Path(directory) / "macos-browser.sqlite")
@@ -91,6 +121,14 @@ class MacOSChromeNativeEndToEndTests(unittest.TestCase):
                         page.locator("#searchInput").fill("MACOS_NATIVE_TOKEN")
                         page.locator("#searchForm button[type='submit']").click()
                         expect(page.locator("#searchResult")).to_contain_text("MACOS_NATIVE_TOKEN", timeout=8_000)
+                        page.locator("details.settings summary").click()
+                        page.locator("#providerName").fill("macOS 原生测试供应商")
+                        page.locator("#providerUrl").fill(f"http://127.0.0.1:{model_server.server_port}/v1")
+                        page.locator("#providerModel").fill("macos-native-model")
+                        page.locator("#providerKey").fill("macos-native-secret")
+                        page.locator("#providerForm button[type='submit']").click()
+                        expect(page.locator("#providerResult")).to_have_text("\u8fde\u63a5\u6d4b\u8bd5\u6210\u529f", timeout=8_000)
+                        self.assertEqual(len(model_server.received), 1)
                         research_source = Path(directory) / "macos-research.txt"
                         research_source.write_text(
                             "Title: macOS research fixture\nSource: local macOS test\nMACOS_RESEARCH_FACT\n\n"
@@ -120,6 +158,21 @@ class MacOSChromeNativeEndToEndTests(unittest.TestCase):
                         self.assertIn("MACOS_RESEARCH_FACT", document_xml)
                         self.assertIn("MACOS_RESEARCH_EVIDENCE", document_xml)
                         self.assertIn("MACOS_RESEARCH_LIMIT", document_xml)
+                        external_source = Path(directory) / "macos-external.txt"
+                        external_source.write_text("MACOS_EXTERNAL_TOKEN external material", encoding="utf-8")
+                        page.locator("#files").set_input_files(str(external_source))
+                        page.locator("#importForm button[type='submit']").click()
+                        expect(page.locator("#importResult")).to_contain_text("\u5bfc\u5165 1", timeout=8_000)
+                        external_question = "Analyze MACOS_EXTERNAL_TOKEN and form a research opinion based on the material."
+                        page.locator("#question").fill(external_question)
+                        page.locator("#externalAllowed").check()
+                        page.locator("#previewExternal").click()
+                        expect(page.locator("#externalManifest")).to_contain_text("MACOS_EXTERNAL_TOKEN", timeout=8_000)
+                        page.locator("#externalConfirmed").check()
+                        page.locator("#researchForm button[type='submit']").click()
+                        expect(page.locator("#researchResult")).to_contain_text("MACOS_EXTERNAL_TOKEN external model success", timeout=12_000)
+                        expect(page.locator("#researchResult")).to_contain_text("model_call_status", timeout=12_000)
+                        self.assertEqual(len(model_server.received), 2)
                         page.reload(wait_until="networkidle")
                         expect(page.locator("#status")).to_have_text("\u540e\u7aef\u5df2\u8fde\u63a5", timeout=8_000)
                         expect(page.locator("#documents")).to_contain_text("macos-native", timeout=8_000)
@@ -135,6 +188,9 @@ class MacOSChromeNativeEndToEndTests(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(previous_environment)
                 launch._stop(processes)
+                model_server.shutdown()
+                model_server.server_close()
+                model_thread.join(timeout=2)
 
 
 if __name__ == "__main__":
