@@ -85,6 +85,21 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.store.get_task(task["id"], self.private["id"])["id"], task["id"])
         self.assertEqual(self.store.list_tasks(case_id=self.private["id"])[0]["id"], task["id"])
 
+    def test_task_history_filters_by_keyword_and_creation_date(self) -> None:
+        early = self.store.create_task("HIS01 early keyword", case_id=self.private["id"])
+        late = self.store.create_task("HIS01 late keyword", case_id=self.private["id"])
+        with self.store.db:
+            self.store.db.execute("UPDATE tasks SET created_at=? WHERE id=?", ("2025-01-10T10:00:00+00:00", early["id"]))
+            self.store.db.execute("UPDATE tasks SET created_at=? WHERE id=?", ("2025-02-10T10:00:00+00:00", late["id"]))
+        january = self.store.list_tasks("HIS01", self.private["id"], "2025-01-01", "2025-01-31")
+        self.assertEqual([task["id"] for task in january], [early["id"]])
+        february = self.store.list_tasks("HIS01", self.private["id"], "2025-02-10", "2025-02-10")
+        self.assertEqual([task["id"] for task in february], [late["id"]])
+        with self.assertRaises(ValueError):
+            self.store.list_tasks(case_id=self.private["id"], created_from="2025-03-01", created_to="2025-02-01")
+        with self.assertRaises(ValueError):
+            self.store.list_tasks(case_id=self.private["id"], created_from="not-a-date")
+
     def test_writing_cards_are_stored_without_case_facts(self) -> None:
         card = self.store.create_card("争点对照", "逐争点列出证据、原文和缺口。", "用户确认范文",
                                       applicable_document="研究报告", issues=["事实依据"],

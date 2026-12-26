@@ -52,7 +52,7 @@
       <div id="researchResult" class="research-result" hidden></div>
     </section>
 
-    <section class="card history-card"><div class="section-title"><div><h2>历史任务</h2><p>已完成结果保存在本机，重开网页后仍可查看。</p></div><button id="refreshHistory" type="button" class="ghost">刷新历史</button></div><div id="history"></div></section>
+    <section class="card history-card"><div class="section-title"><div><h2>历史任务</h2><p>已完成结果保存在本机，重开网页后仍可查看。</p></div><button id="refreshHistory" type="button" class="ghost">刷新历史</button></div><form id="historyFilter" class="history-filter" role="search"><input id="historyQuery" type="search" placeholder="按关键词搜索会话" aria-label="按关键词搜索会话"><label>开始日期 <input id="historyFrom" type="date"></label><label>结束日期 <input id="historyTo" type="date"></label><button id="applyHistoryFilter" type="submit" class="secondary">筛选</button><button id="clearHistoryFilter" type="button" class="ghost">清除</button></form><div id="history"></div></section>
 
     <section class="card writing-card"><div class="section-title"><div><h2>写法卡</h2><p>保存经确认的通用结构、证据组织和论证步骤。卡片不保存私人案件事实。</p></div><button id="refreshCards" type="button" class="ghost">刷新卡片</button></div><form id="cardForm" class="card-form"><input id="cardName" placeholder="卡片名称" required><input id="cardDoc" placeholder="适用文书，例如研究报告"><input id="cardIssues" placeholder="适用争点，用逗号分隔"><textarea id="cardContent" rows="3" placeholder="通用结构和论证说明" required></textarea><input id="cardSteps" placeholder="步骤，用逗号分隔"><input id="cardForbidden" placeholder="禁用情形，用逗号分隔"><input id="cardSource" placeholder="范文或确认来源"><label><input id="cardConfirmed" type="checkbox"> 我已确认此卡片不含私人案件事实</label><button type="submit">保存写法卡</button></form><div id="cards"></div></section>
 

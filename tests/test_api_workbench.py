@@ -111,6 +111,21 @@ class WorkbenchApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(raw.startswith(b"PK"))
 
+    def test_task_history_api_filters_by_keyword_and_creation_date(self) -> None:
+        case = self.httpd.storage.create_case("HIS01 API\u6848\u4ef6")
+        early = self.httpd.storage.create_task("HIS01 API \u65e9\u671f", case_id=case["id"])
+        late = self.httpd.storage.create_task("HIS01 API \u665a\u671f", case_id=case["id"])
+        with self.httpd.storage.db:
+            self.httpd.storage.db.execute("UPDATE tasks SET created_at=? WHERE id=?", ("2025-01-10T10:00:00+00:00", early["id"]))
+            self.httpd.storage.db.execute("UPDATE tasks SET created_at=? WHERE id=?", ("2025-02-10T10:00:00+00:00", late["id"]))
+        route = "/api/tasks?" + urlencode({"case_id": case["id"], "q": "HIS01", "created_from": "2025-01-01", "created_to": "2025-01-31"})
+        status, _, payload = self.call("GET", route)
+        self.assertEqual(status, 200)
+        self.assertEqual([task["id"] for task in payload["tasks"]], [early["id"]])
+        status, _, payload = self.call("GET", "/api/tasks?" + urlencode({"created_from": "2025-03-01", "created_to": "2025-02-01"}))
+        self.assertEqual(status, 400)
+        self.assertIn("\u5f00\u59cb\u65e5\u671f", payload["error"])
+
     def test_external_call_requires_explicit_confirmation(self) -> None:
         status, _, payload = self.call("POST", "/api/research", {"question": "测试", "external_allowed": True})
         self.assertEqual(status, 400)

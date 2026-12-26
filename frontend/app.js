@@ -119,8 +119,16 @@ async function importCases(event) {
 }
 async function loadHistory() {
   try {
-    const result = await api('/api/tasks' + (caseId() ? `?case_id=${encodeURIComponent(caseId())}` : ''));
-    $('#history').innerHTML = result.tasks?.length ? result.tasks.map(task => `<div class="history-item"><button class="history-open" data-task="${esc(task.id)}"><strong>${esc(task.question)}</strong><span>${esc(task.status)} · ${esc(task.updated_at)}</span></button><button class="ghost" data-delete-task="${esc(task.id)}" data-question="${esc(task.question)}">\u5220\u9664\u4f1a\u8bdd</button></div>`).join('') : '<p class="muted">\u8fd8\u6ca1\u6709\u5386\u53f2\u4efb\u52a1\u3002</p>';
+    const params = new URLSearchParams();
+    if (caseId()) params.set('case_id', caseId());
+    const query = $('#historyQuery')?.value.trim();
+    const createdFrom = $('#historyFrom')?.value;
+    const createdTo = $('#historyTo')?.value;
+    if (query) params.set('q', query);
+    if (createdFrom) params.set('created_from', createdFrom);
+    if (createdTo) params.set('created_to', createdTo);
+    const result = await api('/api/tasks' + (params.toString() ? `?${params.toString()}` : ''));
+    $('#history').innerHTML = result.tasks?.length ? result.tasks.map(task => `<div class="history-item"><button class="history-open" data-task="${esc(task.id)}"><strong>${esc(task.question)}</strong><span>${esc(task.status)} / ${esc(task.updated_at)}</span></button><button class="ghost" data-delete-task="${esc(task.id)}" data-question="${esc(task.question)}">\u5220\u9664\u4f1a\u8bdd</button></div>`).join('') : '<p class="muted">\u8fd8\u6ca1\u6709\u5386\u53f2\u4efb\u52a1\u3002</p>';
     document.querySelectorAll('[data-task]').forEach((node) => node.addEventListener('click', () => openTask(node.dataset.task)));
     document.querySelectorAll('[data-delete-task]').forEach((node) => node.addEventListener('click', () => deleteTask(node)));
   } catch (error) { $('#history').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
@@ -302,6 +310,13 @@ $('#researchForm').addEventListener('submit', async (event) => {
   } catch (error) { $('#researchResult').hidden = false; $('#researchResult').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; await loadAudit(); } finally { button.disabled = false; button.textContent = '开始研究'; }
 });
 $('#refreshHistory').addEventListener('click', loadHistory);
+$('#historyFilter').addEventListener('submit', (event) => { event.preventDefault(); loadHistory(); });
+$('#clearHistoryFilter').addEventListener('click', () => {
+  $('#historyQuery').value = '';
+  $('#historyFrom').value = '';
+  $('#historyTo').value = '';
+  loadHistory();
+});
 async function readScholarFile() {
   const file = $('#scholarFile').files[0];
   if (!file) return null;

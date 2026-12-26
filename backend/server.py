@@ -243,7 +243,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, **result})
                 return
             if route == "/api/tasks":
-                self._json(200, {"ok": True, "tasks": self.app.storage.list_tasks(params.get("q", [None])[0], params.get("case_id", [None])[0])})
+                self._json(200, {"ok": True, "tasks": self.app.storage.list_tasks(
+                    params.get("q", [None])[0], params.get("case_id", [None])[0],
+                    params.get("created_from", [None])[0], params.get("created_to", [None])[0],
+                )})
                 return
             if route == "/api/cards":
                 self._json(200, {"ok": True, "cards": self.app.storage.list_cards()})

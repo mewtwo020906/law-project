@@ -12,7 +12,7 @@
 - 浏览器测试命令  `python -m unittest tests.test_browser_e2e -v`
 - macOS 原生联调命令  `python -m unittest tests.test_macos_chrome_e2e -v`
 - HTTP 串联测试命令  `python -m unittest tests.test_e2e_features -v`
-- Test run: 113 tests discovered, 111 passed, 2 tests skipped on Windows. Browser E2E includes 31 tests and platform compatibility includes 3 tests.
+- Test run: 116 tests discovered, 114 passed, 2 tests skipped on Windows. Browser E2E includes 32 tests and platform compatibility includes 3 tests.
 
 ## 实际操作和结果
 
@@ -48,6 +48,7 @@
 | 引用回查 | 研究完成后逐条查看三条引用，刷新页面并从历史任务重新打开 | 每条引用仍显示标题、段落位置、原文摘要和待核状态 | 通过 |
 | 备份整包完整性校验 | 下载带 `integrity.algorithm=sha256` 的备份后篡改资料标题，再尝试恢复 | 恢复前拒绝写入并显示校验失败，原资料保持不变 | 通过 |
 | 会话和资料版本软删除 | 在同一资料的两个版本和一条历史任务上分别取消、确认删除 | 弹窗显示影响范围，版本删除保留其他版本，唯一版本隐藏资料条目，任务引用快照仍可回查 | 通过 |
+| 历史任务筛选 | 在历史区输入关键词，分别选择今天和未来日期范围 | 关键词可找回指定会话，日期范围会包含结束当天，清除后恢复完整列表 | 通过 |
 | macOS Chrome 原生完整联调 | 在 macOS 执行 `python -m unittest tests.test_macos_chrome_e2e -v`，由 `platform/launch.py` 启动分离前后端并打开本机 Google Chrome | 测试会验证后端状态、法律代码清单未配置状态、资料导入、原文检索、完整 S00–S09 研究流程、Word 导出、供应商配置、连接测试、外部模型调用、外发确认、重载后的资料持久化和前端 `backend` 参数。当前 Windows 环境安全跳过，未宣称原生 macOS 通过 | 待 macOS 环境执行 |
 
 ## 端到端 HTTP 证据

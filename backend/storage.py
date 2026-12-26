@@ -7,7 +7,7 @@ documents are scoped by ``case_id`` and are never returned for another case.
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -584,13 +584,38 @@ class Storage:
         return self._format_task(row)
 
     @_synchronised
-    def list_tasks(self, query: str | None = None, case_id: str | None = None) -> list[dict[str, Any]]:
+    def list_tasks(self, query: str | None = None, case_id: str | None = None,
+                   created_from: str | None = None, created_to: str | None = None) -> list[dict[str, Any]]:
+        """List visible sessions with optional keyword and creation-date filters.
+
+        Date values use ISO ``YYYY-MM-DD`` strings.  The upper bound is
+        exclusive at the following UTC date so a selected end date includes
+        sessions created at any time during that day.
+        """
         scope = "deleted_at IS NULL AND (case_id=? OR case_id IS NULL)" if case_id else "deleted_at IS NULL AND case_id IS NULL"
+        conditions = [scope]
         params: list[Any] = [case_id] if case_id else []
         if query:
-            rows = self.db.execute(f"SELECT id FROM tasks WHERE {scope} AND question LIKE ? ORDER BY created_at DESC", (*params, f"%{query}%")).fetchall()
-        else:
-            rows = self.db.execute(f"SELECT id FROM tasks WHERE {scope} ORDER BY created_at DESC", params).fetchall()
+            conditions.append("question LIKE ?")
+            params.append(f"%{query}%")
+        if created_from:
+            try:
+                start = date.fromisoformat(created_from)
+            except ValueError as error:
+                raise ValueError("created_from 必须是 YYYY-MM-DD") from error
+            conditions.append("created_at >= ?")
+            params.append(start.isoformat())
+        if created_to:
+            try:
+                end = date.fromisoformat(created_to) + timedelta(days=1)
+            except ValueError as error:
+                raise ValueError("created_to 必须是 YYYY-MM-DD") from error
+            conditions.append("created_at < ?")
+            params.append(end.isoformat())
+        if created_from and created_to and created_from > created_to:
+            raise ValueError("开始日期不能晚于结束日期")
+        where = " AND ".join(conditions)
+        rows = self.db.execute(f"SELECT id FROM tasks WHERE {where} ORDER BY created_at DESC", params).fetchall()
         return [self.get_task(row[0], case_id) for row in rows if self.get_task(row[0], case_id)]
 
     @_synchronised

@@ -41,6 +41,7 @@ python platform/launch.py --check --no-browser
 - 外发开关默认关闭。开启时必须由使用者确认材料范围，模型失败会将任务标为 blocked
 - 可编辑 Word 草稿导出，引用和待核实状态随结果写入
 - 重开网页后可查看历史任务
+- 历史任务可按关键词、创建日期范围和当前案件筛选
 - 不依赖外部模型也能导入、检索和导出
 - 本机命令行检索，复用网页同一 SQLite 资料库
 
@@ -57,7 +58,7 @@ python platform/launch.py --check --no-browser
 - `GET /api/search?q=...`，`POST /api/search`
 - `POST /api/import`，JSON 结构为 `{"files":[{"filename":"a.txt","content_base64":"..."}],"case_id":null,"visibility":"public"}`
 - `POST /api/research`，JSON 结构为 `{"question":"...","case_id":null,"external_allowed":false,"external_confirmed":false,"law_name":null,"law_date":null,"law_article":null}`。提供法源字段时，S04 会按指定日期查询官方历史版本
-- `GET /api/tasks`，`GET /api/tasks/<id>`，`DELETE /api/tasks/<id>` 删除会话并保留软删除快照
+- `GET /api/tasks?q=...&created_from=YYYY-MM-DD&created_to=YYYY-MM-DD&case_id=...` 查询历史任务，`GET /api/tasks/<id>`，`DELETE /api/tasks/<id>` 删除会话并保留软删除快照
 - `GET /api/cards`，`POST /api/cards`，`GET/POST/DELETE /api/cards/<id>` 用于保存和管理用户确认后的通用写法卡
 - `GET /api/backup?include_private=1&case_id=...` 下载 JSON 备份
 - `POST /api/restore` 合并恢复备份并在写入前校验整包 SHA-256 和正文哈希

@@ -75,6 +75,10 @@ button:disabled { cursor: wait; opacity: .6; }
 .external-manifest li span, .external-material-list li span { color: #61736d; display: block; font-size: .9em; }
 .external-manifest li p, .external-material-list li p { margin: 4px 0 0; white-space: pre-wrap; }
 .history-card { margin-top: 20px; }
+.history-filter { align-items: end; display: flex; flex-wrap: wrap; gap: 9px; margin: 12px 0 4px; }
+.history-filter input[type="search"] { flex: 1 1 220px; }
+.history-filter label { color: #52645d; display: flex; flex-direction: column; font-size: 12px; gap: 4px; }
+.history-filter input[type="date"] { min-width: 145px; }
 .version-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .history-item { align-items: flex-start; background: transparent; border-bottom: 1px solid #edf1ef; border-radius: 0; color: #1c2a27; display: flex; flex-direction: column; gap: 5px; padding: 12px 0; text-align: left; width: 100%; }
 .history-open { align-items: flex-start; background: transparent; border-radius: 0; color: #1c2a27; display: flex; flex-direction: column; gap: 5px; padding: 0; text-align: left; width: 100%; }

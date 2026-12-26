@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -601,6 +602,31 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.page.locator("#scholarSearchButton").click()
         expect(self.page.locator("#scholarResult")).to_contain_text("proportionality", timeout=8_000)
         expect(self.page.locator("#scholarResult")).to_contain_text("第2页")
+
+    def test_browser_history_filters_by_keyword_and_creation_date(self) -> None:
+        question = "HIS01_HISTORY_FILTER_TOKEN local research"
+        self._run_browser_research(question)
+
+        self.page.locator("#historyQuery").fill("HIS01_HISTORY_FILTER_TOKEN")
+        with self.page.expect_response(lambda response: "/api/tasks" in response.url and response.request.method == "GET"):
+            self.page.locator("#historyFilter button[type='submit']").click()
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+        self.assertEqual(self.page.locator("#history [data-task]").count(), 1)
+
+        self.page.locator("#historyFrom").fill("2999-01-01")
+        with self.page.expect_response(lambda response: "/api/tasks" in response.url and response.request.method == "GET"):
+            self.page.locator("#historyFilter button[type='submit']").click()
+        expect(self.page.locator("#history")).to_contain_text("\u8fd8\u6ca1\u6709\u5386\u53f2\u4efb\u52a1", timeout=8_000)
+        self.assertEqual(self.page.locator("#history [data-task]").count(), 0)
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.page.locator("#historyFrom").fill(today)
+        self.page.locator("#historyTo").fill(today)
+        with self.page.expect_response(lambda response: "/api/tasks" in response.url and response.request.method == "GET"):
+            self.page.locator("#historyFilter button[type='submit']").click()
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+        self.page.locator("#clearHistoryFilter").click()
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
 
     def test_browser_research_flow_and_word_export(self) -> None:
         material = self._write_text_fixture(
