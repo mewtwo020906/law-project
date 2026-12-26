@@ -114,3 +114,7 @@ The current stage includes an editable research plan and material scope. `POST /
 Research results persist `answer_meta` with local material facts, legal sources, external materials, claims, citation status, pending review items, and model call status. The external answer guard checks amounts, dates, case numbers, law versions, and named entities against the question and supplied sources. Unsupported concrete facts block the task and preserve the local citations. Missing citations remain explicitly pending for review.
 
 Coverage includes API tests, direct guard unit tests, and Chrome browser E2E tests for editable plans, material scope, citation metadata, and unsupported external facts.
+
+## AI-06 failure handling
+
+Provider HTTP failures, timeouts, malformed JSON, and invalid chat-completion shapes are classified as blocked model calls. Completed local search steps and citations remain stored in the task. The provider adapter does not retry these calls automatically.

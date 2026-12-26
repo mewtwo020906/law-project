@@ -93,7 +93,10 @@ class ModelProvider:
             else:
                 self.last_error = f"外部模型服务请求被拒绝（HTTP {exc.code}）"
             raise ProviderNotConfigured(self.last_error) from exc
-        except (OSError, error.URLError, json.JSONDecodeError) as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            self.last_error = "\u5916\u90e8\u6a21\u578b\u670d\u52a1\u8fd4\u56de\u4e86\u65e0\u6cd5\u8bc6\u522b\u7684\u7ed3\u679c"
+            raise ProviderNotConfigured(self.last_error) from exc
+        except (OSError, error.URLError) as exc:
             reason = getattr(exc, "reason", None)
             if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError):
                 self.last_error = "外部模型服务请求超时"
@@ -106,6 +109,6 @@ class ModelProvider:
                 raise KeyError("content")
             self.last_error = None
             return content.strip()
-        except (KeyError, IndexError, TypeError) as exc:
-            self.last_error = "外部模型服务返回了无法识别的结果"
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            self.last_error = "\u5916\u90e8\u6a21\u578b\u670d\u52a1\u8fd4\u56de\u4e86\u65e0\u6cd5\u8bc6\u522b\u7684\u7ed3\u679c"
             raise ProviderNotConfigured(self.last_error) from exc

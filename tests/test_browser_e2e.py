@@ -85,9 +85,12 @@ class FakeModelHandler(SimpleHTTPRequestHandler):
             except (BrokenPipeError, ConnectionAbortedError):
                 return
             return
-        body = json.dumps({
-            "choices": [{"message": {"content": self.server.response_text}}],
-        }, ensure_ascii=False).encode("utf-8")
+        response_payload = self.server.response_payload
+        if response_payload is None:
+            response_payload = {
+                "choices": [{"message": {"content": self.server.response_text}}],
+            }
+        body = json.dumps(response_payload, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -108,13 +111,14 @@ class FakeModelServer(ThreadingHTTPServer):
 
     def __init__(self, server_address, handler_class, *, response_text: str, delay_seconds: float = 0.0,
                  status_code: int = 200, error_code: str = "provider_error",
-                 error_message: str = "provider error"):
+                 error_message: str = "provider error", response_payload: object | None = None):
         super().__init__(server_address, handler_class)
         self.response_text = response_text
         self.delay_seconds = delay_seconds
         self.status_code = status_code
         self.error_code = error_code
         self.error_message = error_message
+        self.response_payload = response_payload
         self.received: list[dict] = []
 
 
@@ -174,11 +178,12 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
 
     def _start_model_server(self, response_text: str, *, delay_seconds: float = 0.0,
                             status_code: int = 200, error_code: str = "provider_error",
-                            error_message: str = "provider error") -> FakeModelServer:
+                            error_message: str = "provider error",
+                            response_payload: object | None = None) -> FakeModelServer:
         model_server = FakeModelServer(("127.0.0.1", 0), FakeModelHandler,
                                        response_text=response_text, delay_seconds=delay_seconds,
                                        status_code=status_code, error_code=error_code,
-                                       error_message=error_message)
+                                       error_message=error_message, response_payload=response_payload)
         model_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
         model_thread.start()
         self.model_servers.append((model_server, model_thread))
@@ -825,6 +830,47 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         expect(self.page.locator("#researchResult")).to_contain_text("引用与原文回查", timeout=8_000)
         expect(self.page.locator("#researchResult")).to_contain_text("外发材料清单", timeout=8_000)
         self.assertEqual(failing_provider.calls, 1)
+
+    def test_browser_ai06_response_format_error_preserves_blocked_task_and_citations(self) -> None:
+        model_server = self._start_model_server(
+            "",
+            response_payload={"choices": [{"message": "not-an-object"}]},
+        )
+        self.backend.provider = ModelProvider(
+            base_url=self._model_base_url(model_server), model="format-model",
+            api_key="format-key", name="format-provider",
+        )
+        material = self._write_text_fixture(
+            "external-format-material.txt", "AI06_FORMAT_BROWSER_TOKEN source evidence"
+        )
+        self.page.locator("#files").set_input_files(material)
+        self.page.locator("#visibility").select_option("public")
+        self.page.locator("#importForm button[type='submit']").click()
+        expect(self.page.locator("#importResult")).to_contain_text("1", timeout=8_000)
+
+        question = "AI06_FORMAT_BROWSER_TOKEN"
+        self.page.locator("#question").fill(question)
+        self.page.locator("#externalAllowed").check()
+        self.page.locator("#previewExternal").click()
+        expect(self.page.locator("#externalManifest")).to_contain_text(question, timeout=8_000)
+        self.page.locator("#externalConfirmed").check()
+        with self.page.expect_response(lambda response: "/api/research" in response.url and response.request.method == "POST") as response_info:
+            self.page.locator("#researchForm button[type='submit']").click()
+        self.assertEqual(response_info.value.status, 503)
+        expect(self.page.locator("#researchResult")).to_contain_text("外部模型服务返回了无法识别的结果", timeout=8_000)
+        self.assertEqual(len(model_server.received), 1)
+
+        self.page.reload(wait_until="networkidle")
+        expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+        expect(self.page.locator("#history")).to_contain_text("blocked", timeout=8_000)
+        self.page.locator("#history [data-task]").first.click()
+        expect(self.page.locator("#researchResult")).to_contain_text(question, timeout=8_000)
+        expect(self.page.locator("#researchResult")).to_contain_text("blocked", timeout=8_000)
+        expect(self.page.locator("#researchResult .citation")).to_have_count(1)
+        steps = self.page.locator("#researchResult .step-list li")
+        expect(steps.nth(0).locator(".step-status")).to_have_text("completed")
+        expect(steps.nth(1).locator(".step-status")).to_have_text("completed")
+        expect(steps.nth(7).locator(".step-status")).to_have_text("blocked")
 
     def test_browser_external_model_timeout_marks_blocked_task(self) -> None:
         model_server = self._start_model_server(

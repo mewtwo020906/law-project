@@ -44,6 +44,18 @@ class HallucinatingProvider(FakeProvider):
         return "The amount is 999999 yuan."
 
 
+class CountingFailureProvider(FakeProvider):
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+        self.calls = 0
+
+    def chat(self, messages: list[dict], *, max_tokens: int = 1200) -> str:
+        self.last_messages = messages
+        self.calls += 1
+        raise ProviderNotConfigured(self.message)
+
+
 class WorkbenchApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -260,6 +272,40 @@ class WorkbenchApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["task"]["answer_meta"]["citation_status"], "pending")
         self.assertEqual(payload["task"]["answer_meta"]["guard_status"], "passed")
+
+    def _assert_ai06_failure_preserves_research(self, message: str, token: str) -> None:
+        provider = CountingFailureProvider(message)
+        self.httpd.provider = provider
+        self.call("POST", "/api/import", {
+            "visibility": "public",
+            "files": [{"filename": f"{token}.txt", "content": f"{token} source evidence"}],
+        })
+        status, _, payload = self.call("POST", "/api/research", {
+            "question": token, "external_allowed": True, "external_confirmed": True,
+        })
+        self.assertEqual(status, 503)
+        self.assertFalse(payload["ok"])
+        status, _, payload = self.call("GET", "/api/tasks?" + urlencode({"q": token}))
+        self.assertEqual(status, 200)
+        task = payload["tasks"][0]
+        self.assertEqual(task["status"], "blocked")
+        self.assertEqual(task["answer_meta"]["model_call_status"], "failed")
+        self.assertEqual(len(task["citations"]), 1)
+        self.assertIn(token, task["citations"][0]["text"])
+        by_id = {step["id"]: step for step in task["steps"]}
+        self.assertEqual(by_id["S00"]["status"], "completed")
+        self.assertEqual(by_id["S01"]["status"], "completed")
+        self.assertEqual(by_id["S07"]["status"], "blocked")
+        self.assertEqual(provider.calls, 1)
+
+    def test_ai06_model_failure_preserves_search_and_citations(self) -> None:
+        self._assert_ai06_failure_preserves_research("provider failure", "AI06_FAILURE_TOKEN")
+
+    def test_ai06_timeout_preserves_search_and_citations(self) -> None:
+        self._assert_ai06_failure_preserves_research("external model request timeout", "AI06_TIMEOUT_TOKEN")
+
+    def test_ai06_response_format_error_preserves_search_and_citations(self) -> None:
+        self._assert_ai06_failure_preserves_research("external model response format error", "AI06_FORMAT_TOKEN")
 
     def test_external_failure_marks_task_blocked(self) -> None:
         self.httpd.provider = FailingProvider()
