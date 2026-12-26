@@ -87,6 +87,12 @@
 
     <section class="card migration-card"><div class="section-title"><div><h2>备份与恢复</h2><p>备份文件不含模型密钥。公开资料、写法卡、任务和供应商配置模板默认可迁移，私人资料必须主动勾选并选择案件。</p></div></div><div class="migration-actions"><label><input id="backupPrivate" type="checkbox"> 备份当前案件私人资料</label><button id="downloadBackup" type="button">下载备份 JSON</button><label class="restore-file">选择备份文件 <input id="restoreFile" type="file" accept="application/json,.json"></label><button id="restoreBackup" type="button" class="secondary">恢复备份</button></div><div id="backupResult" class="notice" hidden></div></section>
 
+    <section class="card law-code-card">
+      <div class="section-title"><div><h2>法律代码目录</h2><p>仅显示已配置目录的文件摘要和修改时间。工作台不会修改、复制或返回目录内容。</p></div><button id="refreshLawCode" type="button" class="ghost">刷新清单</button></div>
+      <div id="lawCodeStatus" class="law-code-status" aria-live="polite">正在读取法律代码清单…</div>
+      <div id="lawCodeManifest" class="law-code-manifest"></div>
+    </section>
+
     <section class="card audit-card"><div class="section-title"><div><h2>外发审计日志</h2><p>只记录外部调用的任务、供应商、模型、状态、耗时和材料数量，不保存完整提示词、案卷正文或 API 密钥。</p></div><button id="refreshAudit" type="button" class="ghost">刷新日志</button></div><div id="auditLog"><p class="muted">尚未发生外发调用。</p></div></section>
 
     <details class="card settings"><summary>模型设置</summary><p class="muted">密钥只保存在当前进程内，不写入项目文件、日志或导出文档。供应商名称、协议、地址和模型名会保存到本机配置。</p><div class="provider-switch"><label>已保存供应商 <select id="providerSelect"><option value="">新建供应商配置</option></select></label><button id="switchProvider" type="button" class="secondary">切换当前供应商</button></div><form id="providerForm" class="provider-form"><input id="providerName" placeholder="服务名称"><label>协议 <select id="providerProtocol"><option value="openai_compatible">OpenAI 兼容</option></select></label><input id="providerUrl" placeholder="OpenAI 兼容 API 根地址，例如 https://…/v1"><input id="providerModel" placeholder="模型名"><input id="providerKey" type="password" autocomplete="off" placeholder="API 密钥"><div><button type="submit">保存并测试</button><span id="providerResult" class="muted"></span></div></form></details>

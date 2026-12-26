@@ -9,6 +9,7 @@ from __future__ import annotations
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -295,6 +296,35 @@ class BrowserFeatureEndToEndTests(unittest.TestCase):
         self.page.locator("#researchForm button[type='submit']").click()
         expect(self.page.locator("#researchResult")).to_contain_text("研究草稿", timeout=12_000)
         expect(self.page.locator("#history")).to_contain_text(question, timeout=8_000)
+
+    def test_browser_law_code_manifest_is_visible_and_read_only(self) -> None:
+        root = Path(self.temp.name) / "law-code"
+        (root / "nested").mkdir(parents=True)
+        (root / "chapter.txt").write_text("LAW_CODE_SECRET", encoding="utf-8")
+        (root / "nested" / "appendix.md").write_text("appendix source", encoding="utf-8")
+        snapshots = {path: (path.stat().st_size, path.stat().st_mtime_ns) for path in root.rglob("*") if path.is_file()}
+        previous = os.environ.get("LAW_CODE_DIR")
+        os.environ["LAW_CODE_DIR"] = str(root)
+        try:
+            self.page.locator("#refreshLawCode").click()
+            expect(self.page.locator("#lawCodeStatus")).to_contain_text("\u5df2\u8bfb\u53d6", timeout=8_000)
+            manifest = self.page.locator("#lawCodeManifest")
+            expect(manifest).to_contain_text("chapter.txt", timeout=8_000)
+            expect(manifest).to_contain_text("nested/appendix.md", timeout=8_000)
+            expect(self.page.locator("#lawCodeManifest .law-code-file")).to_have_count(2, timeout=8_000)
+            text = manifest.inner_text()
+            self.assertNotIn("LAW_CODE_SECRET", text)
+            self.assertNotIn(str(root), text)
+            self.assertRegex(text, r"SHA-256 [0-9a-f]{64}")
+            self.assertRegex(text, r"20\d{2}-\d{2}-\d{2}T")
+            for path, snapshot in snapshots.items():
+                self.assertIn(str(snapshot[0]), text)
+                self.assertEqual((path.stat().st_size, path.stat().st_mtime_ns), snapshot)
+        finally:
+            if previous is None:
+                os.environ.pop("LAW_CODE_DIR", None)
+            else:
+                os.environ["LAW_CODE_DIR"] = previous
 
     def test_browser_flows_for_sources_cases_and_restricted_scholar(self) -> None:
         # Official source UI queries both historical versions and surfaces a

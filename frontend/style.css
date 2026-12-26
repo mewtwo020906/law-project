@@ -136,3 +136,16 @@ footer { color: #75827e; font-size: 13px; margin-top: 24px; }
 .scholar-book small { color: #71817b; }
 @media (max-width: 760px) { .scholar-form { grid-template-columns: 1fr; } .scholar-form input, .scholar-form textarea, .scholar-form button { grid-column: auto; } }
 @media (max-width: 760px) { .source-form { grid-template-columns: 1fr; } .source-form input[type="date"], .source-form button { grid-column: auto; } }
+
+
+.law-code-card { margin-top: 20px; }
+.law-code-summary { align-items: baseline; display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.law-code-summary span, .law-code-summary small, .law-code-file span, .law-code-file small { color: #71817b; font-size: 12px; }
+.law-code-summary small { flex-basis: 100%; overflow-wrap: anywhere; }
+.law-code-files { margin-top: 8px; }
+.law-code-file small { overflow-wrap: anywhere; }
+
+.law-code-status { background: #f5f8f7; border: 1px solid #dce7e3; border-radius: 9px; color: #53635e; font-size: 14px; margin-top: 14px; padding: 10px 12px; }
+.law-code-status.ready { background: #eef8f2; border-color: #cfe9d8; color: #176b59; }
+.law-code-status.partial, .law-code-status.missing, .law-code-status.invalid, .law-code-status.unavailable { background: #fff8e7; border-color: #f0dfae; color: #7d621d; }
+.law-code-status.error { background: #fff0e5; border-color: #f0cbb5; color: #8e4b27; }

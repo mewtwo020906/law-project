@@ -12,7 +12,7 @@
 - 浏览器测试命令  `python -m unittest tests.test_browser_e2e -v`
 - macOS 原生联调命令  `python -m unittest tests.test_macos_chrome_e2e -v`
 - HTTP 串联测试命令  `python -m unittest tests.test_e2e_features -v`
-- Test run: 103 tests discovered, 102 passed, 1 macOS-native test skipped on Windows. Browser E2E includes 21 tests and platform compatibility includes 3 tests.
+- Test run: 104 tests discovered, 103 passed, 1 macOS-native test skipped on Windows. Browser E2E includes 22 tests and platform compatibility includes 3 tests.
 
 ## 实际操作和结果
 
@@ -84,3 +84,4 @@
 ## AC-12 evidence
 
 The backend test `test_law_code_manifest_is_read_only_and_changes_when_source_changes` creates a temporary nested directory, verifies deterministic relative paths, file size, UTC modification time, per-file SHA-256 and aggregate digest, then changes a source file and verifies that only the next manifest digest changes. The test also reads the source directory after both calls to confirm that the adapter did not write or copy anything. An unset `LAW_CODE_DIR` is reported as `not_configured`.
+The browser E2E test `test_browser_law_code_manifest_is_visible_and_read_only` refreshes a configured nested directory in the page, verifies the status and file rows, confirms that source content and absolute paths are not rendered, and checks that file size and modification time remain unchanged.

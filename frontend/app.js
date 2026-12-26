@@ -75,6 +75,30 @@ async function loadCaseRecords() {
     $('#caseRecords').innerHTML = result.records?.length ? result.records.map(record => `<div class="document-row"><strong>${esc(record.title)}</strong><span>${esc(record.case_number || '案号待补')} · ${esc(record.court || '法院待补')} · ${esc(record.judgment_date || '日期待补')} · ${esc(record.body_status)}</span></div>`).join('') : '<p class="muted">还没有案例记录。</p>';
   } catch (error) { $('#caseRecords').innerHTML = `<p class="error-text">${esc(error.message)}</p>`; }
 }
+function lawCodeStatusLabel(status) {
+  return ({not_configured: '未配置', missing: '目录不存在', invalid: '目录无效', unavailable: '目录不可用', partial: '部分文件不可读', ready: '已读取'})[status] || status || '未知状态';
+}
+async function loadLawCodeManifest() {
+  const node = $('#lawCodeManifest');
+  const statusNode = $('#lawCodeStatus');
+  try {
+    const result = await api('/api/law-code/manifest');
+    const manifest = result.manifest || {};
+    const files = Array.isArray(manifest.files) ? manifest.files : [];
+    const status = manifest.status || 'unknown';
+    const errors = Array.isArray(manifest.errors) ? manifest.errors : [];
+    statusNode.className = `law-code-status ${esc(status)}`;
+    statusNode.textContent = `${lawCodeStatusLabel(status)} · ${manifest.total_files || 0} 个文件`;
+    const summary = `<div class="law-code-summary"><span>摘要算法 ${esc((manifest.digest_algorithm || 'sha256').toUpperCase())}</span>${manifest.digest ? `<small id="lawCodeDigest">聚合摘要 ${esc(manifest.digest)}</small>` : ''}</div>`;
+    const rows = files.length ? `<div class="law-code-files">${files.map(file => `<div class="document-row law-code-file" data-law-code-file="${esc(file.path)}"><strong>${esc(file.path)}</strong><span>${esc(file.size)} 字节 · 修改时间 ${esc(file.modified_at)}</span><small>SHA-256 ${esc(file.sha256)}</small></div>`).join('')}</div>` : '<p class="muted">没有可显示的文件摘要。</p>';
+    const errorMarkup = errors.length ? `<p class="warning">${esc(errors.join('；'))}</p>` : '';
+    node.innerHTML = summary + errorMarkup + rows;
+  } catch (error) {
+    statusNode.className = 'law-code-status error';
+    statusNode.textContent = '法律代码清单读取失败';
+    node.innerHTML = `<p class="error-text">法律代码清单加载失败：${esc(error.message)}</p>`;
+  }
+}
 async function loadLawVersion() {
   const lawName = $('#lawName').value.trim(); const article = $('#lawArticle').value.trim(); const onDate = $('#lawDate').value;
   if (!lawName || !onDate) return;
@@ -390,6 +414,7 @@ async function loadAudit() {
   } catch (error) { $('#auditLog').innerHTML = `<p class="error-text">审计日志加载失败：${esc(error.message)}</p>`; }
 }
 $('#refreshAudit').addEventListener('click', loadAudit);
+$('#refreshLawCode').addEventListener('click', loadLawCodeManifest);
 $('#refreshCards').addEventListener('click', loadCards);
 $('#cardForm').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -404,5 +429,5 @@ $('#cardForm').addEventListener('submit', async (event) => {
   } catch (error) { alert(error.message); }
 });
 (async function init() {
-  try { await checkHealth(); await loadProviders(); await loadCases(); await loadDocuments(); await loadCaseRecords(); await loadHistory(); await loadAudit(); await loadCards(); } catch (error) { setStatus('初始化失败', 'error', error.message); }
+  try { await checkHealth(); await loadProviders(); await loadCases(); await loadDocuments(); await loadCaseRecords(); await loadHistory(); await loadAudit(); await loadCards(); await loadLawCodeManifest(); } catch (error) { setStatus('初始化失败', 'error', error.message); }
 })();
